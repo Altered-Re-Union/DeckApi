@@ -46,6 +46,7 @@ public sealed class FormatConfigFile
 /// Loads format rules from the embedded <c>Formats/Config/formats.json</c>, or from
 /// <c>Formats:ConfigPath</c> when set (a directory holding <c>formats.json</c> and the allowlist files),
 /// so ban lists can change without a rebuild. Call <c>POST /api/admin/decks/revalidate</c> afterwards.
+/// <c>Formats:ConfigUrl</c> (CardApi's <c>deck-formats.json</c>) replaces them at runtime, see <see cref="FormatConfigRefresher"/>.
 /// Season selections made on the website (<see cref="ApplySeasonSelections"/>) are layered on top.
 /// </summary>
 public sealed class FormatCatalog : IFormatCatalog
@@ -59,63 +60,64 @@ public sealed class FormatCatalog : IFormatCatalog
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
-    private readonly Dictionary<string, FormatDefinition> _byCode = new(StringComparer.OrdinalIgnoreCase);
-    private readonly List<FormatDefinition> _formats;
-    private readonly FormatConfigFile.SharedLists _shared;
-    private readonly Func<string, string, HashSet<string>> _allowlist;
     private readonly TimeProvider _clock;
+    private readonly Lock _write = new();
 
-    /// <summary>Swapped as a whole by <see cref="ApplySeasonSelections"/>, so readers never see a half-built state.</summary>
-    private volatile SeasonState _state;
+    /// <summary>Swapped as a whole (rules and seasons together), so readers never see a half-built state.</summary>
+    private volatile CatalogState _state;
+
+    /// <summary>The format rules of one config file.</summary>
+    private sealed record Definitions(
+        Dictionary<string, FormatDefinition> ByCode, List<FormatDefinition> Formats, FormatConfigFile.SharedLists Shared,
+        Func<string, string, HashSet<string>> Allowlist);
 
     /// <param name="Seasons">Format code → one definition per season, oldest first.</param>
     /// <param name="Pinned">Formats whose current season was picked on the website: it is their last season.</param>
-    private sealed record SeasonState(Dictionary<string, List<FormatDefinition>> Seasons, HashSet<string> Pinned);
+    /// <param name="Selections">The website's selections, kept to rebuild the seasons when the rules are replaced.</param>
+    private sealed record CatalogState(
+        Definitions Defs, Dictionary<string, List<FormatDefinition>> Seasons, HashSet<string> Pinned, IReadOnlyCollection<SeasonSelection> Selections);
 
     public FormatCatalog(FormatConfigFile config, Func<string, Stream?> openFile, TimeProvider? clock = null)
     {
         _clock = clock ?? TimeProvider.System;
-        _shared = config.Shared;
-        var allowlists = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
-        _allowlist = (file, code) =>
-        {
-            lock (allowlists)
-            {
-                if (allowlists.TryGetValue(file, out var cached)) return cached;
-                using var stream = openFile(file) ?? throw new FileNotFoundException($"Unique allowlist '{file}' not found for format '{code}'.");
-                return allowlists[file] = LoadAllowlist(stream);
-            }
-        };
-
-        foreach (var f in config.Formats)
-        {
-            Prepare(f, _shared, _allowlist);
-            _byCode[f.Code] = f;
-            foreach (var alias in f.Aliases) _byCode[alias] = f;
-        }
-        _formats = config.Formats;
-        _state = BuildSeasons([]);
+        _state = BuildState(BuildDefinitions(config, openFile), []);
     }
 
-    public IReadOnlyList<FormatDefinition> All => _formats.Select(Current).ToList();
+    public IReadOnlyList<FormatDefinition> All
+    {
+        get
+        {
+            var state = _state;
+            return state.Defs.Formats.Select(f => Current(state, f)).ToList();
+        }
+    }
 
-    public FormatDefinition? Find(string? codeOrAlias) => Resolve(codeOrAlias) is { } f ? Current(f) : null;
+    public FormatDefinition? Find(string? codeOrAlias)
+    {
+        var state = _state;
+        return Resolve(state, codeOrAlias) is { } f ? Current(state, f) : null;
+    }
 
     public IReadOnlyList<FormatDefinition> SeasonsOf(string? codeOrAlias)
     {
-        if (Resolve(codeOrAlias) is not { } f || !_state.Seasons.TryGetValue(f.Code, out var seasons)) return [];
+        var state = _state;
+        if (Resolve(state, codeOrAlias) is not { } f || !state.Seasons.TryGetValue(f.Code, out var seasons)) return [];
         var now = _clock.GetUtcNow();
         return seasons.Where(s => s.Season!.HasStarted(now)).ToList();
     }
 
     public FormatDefinition? SeasonAt(string? codeOrAlias, DateTimeOffset at)
     {
-        if (Resolve(codeOrAlias) is not { } f || !_state.Seasons.TryGetValue(f.Code, out var seasons)) return null;
+        var state = _state;
+        if (Resolve(state, codeOrAlias) is not { } f || !state.Seasons.TryGetValue(f.Code, out var seasons)) return null;
         return seasons.LastOrDefault(s => s.Season!.HasStarted(at) && (s.Season.End is null || at < s.Season.End));
     }
 
-    public IReadOnlyList<FormatSeason> SeasonListOf(string? codeOrAlias) =>
-        Resolve(codeOrAlias) is { } f && _state.Seasons.TryGetValue(f.Code, out var seasons) ? seasons.Select(s => s.Season!).ToList() : [];
+    public IReadOnlyList<FormatSeason> SeasonListOf(string? codeOrAlias)
+    {
+        var state = _state;
+        return Resolve(state, codeOrAlias) is { } f && state.Seasons.TryGetValue(f.Code, out var seasons) ? seasons.Select(s => s.Season!).ToList() : [];
+    }
 
     /// <summary>
     /// Replaces the season selections made on the website (all of them, every format). For each format, the most
@@ -127,26 +129,65 @@ public sealed class FormatCatalog : IFormatCatalog
     /// <item>the previous season ends when it starts; later seasons are dropped (going back to S4 after S5 makes S4 current again).</item>
     /// </list>
     /// </summary>
-    public void ApplySeasonSelections(IReadOnlyCollection<SeasonSelection> selections) => _state = BuildSeasons(selections);
+    public void ApplySeasonSelections(IReadOnlyCollection<SeasonSelection> selections)
+    {
+        lock (_write) _state = BuildState(_state.Defs, selections);
+    }
 
-    private FormatDefinition? Resolve(string? codeOrAlias) =>
-        string.IsNullOrWhiteSpace(codeOrAlias) || !_byCode.TryGetValue(codeOrAlias.Trim(), out var f) ? null : f;
+    /// <summary>
+    /// Replaces the format rules (a new <c>formats.json</c>), keeping the website's season selections. Throws, leaving
+    /// the current rules in place, when the file is invalid or an allowlist is missing.
+    /// </summary>
+    public void Replace(FormatConfigFile config, Func<string, Stream?> openFile)
+    {
+        var defs = BuildDefinitions(config, openFile);
+        lock (_write) _state = BuildState(defs, _state.Selections);
+    }
+
+    private static FormatDefinition? Resolve(CatalogState state, string? codeOrAlias) =>
+        string.IsNullOrWhiteSpace(codeOrAlias) || !state.Defs.ByCode.TryGetValue(codeOrAlias.Trim(), out var f) ? null : f;
 
     /// <summary>The selected season, else the last started one (the first one if none has started yet), or the base definition.</summary>
-    private FormatDefinition Current(FormatDefinition f)
+    private FormatDefinition Current(CatalogState state, FormatDefinition f)
     {
-        var state = _state;
         if (!state.Seasons.TryGetValue(f.Code, out var seasons)) return f;
         if (state.Pinned.Contains(f.Code)) return seasons[^1];
         var now = _clock.GetUtcNow();
         return seasons.LastOrDefault(s => s.Season!.HasStarted(now)) ?? seasons[0];
     }
 
-    private SeasonState BuildSeasons(IReadOnlyCollection<SeasonSelection> selections)
+    private static Definitions BuildDefinitions(FormatConfigFile config, Func<string, Stream?> openFile)
+    {
+        var allowlists = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        Func<string, string, HashSet<string>> allowlist = (file, code) =>
+        {
+            lock (allowlists)
+            {
+                if (allowlists.TryGetValue(file, out var cached)) return cached;
+                using var stream = openFile(file) ?? throw new FileNotFoundException($"Unique allowlist '{file}' not found for format '{code}'.");
+                return allowlists[file] = LoadAllowlist(stream);
+            }
+        };
+
+        var byCode = new Dictionary<string, FormatDefinition>(StringComparer.OrdinalIgnoreCase);
+        foreach (var f in config.Formats)
+        {
+            Prepare(f, config.Shared, allowlist);
+            byCode[f.Code] = f;
+            foreach (var alias in f.Aliases) byCode[alias] = f;
+        }
+        // Every season's allowlist is loaded now: a missing file fails here, before anything is swapped.
+        foreach (var f in config.Formats)
+            foreach (var season in f.Seasons.Where(s => s.UniqueAllowlist is not null))
+                allowlist(season.UniqueAllowlist!, f.Code);
+        return new Definitions(byCode, config.Formats, config.Shared, allowlist);
+    }
+
+    private CatalogState BuildState(Definitions defs, IReadOnlyCollection<SeasonSelection> selections)
     {
         var result = new Dictionary<string, List<FormatDefinition>>(StringComparer.Ordinal);
         var pinned = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var f in _formats)
+        foreach (var f in defs.Formats)
         {
             var mine = selections.Where(s => string.Equals(s.Format, f.Code, StringComparison.OrdinalIgnoreCase)).ToList();
             if (f.Seasons.Count == 0 && mine.Count == 0) continue;
@@ -182,13 +223,13 @@ public sealed class FormatCatalog : IFormatCatalog
                     Banned = e.Declared.Banned, Suspended = e.Declared.Suspended,
                 };
                 var definition = ForSeason(f, season);
-                Prepare(definition, _shared, _allowlist);
+                Prepare(definition, defs.Shared, defs.Allowlist);
                 if (e.Selection is { } selection) definition.UniqueAllowlistRefs = selection.UniqueAllowlist.ToHashSet(StringComparer.Ordinal);
                 definition.Season = season;
                 return definition;
             }).ToList();
         }
-        return new SeasonState(result, pinned);
+        return new CatalogState(defs, result, pinned, selections);
     }
 
     private sealed record SeasonEntry(FormatSeason Declared, SeasonSelection? Selection, DateTimeOffset? Start);

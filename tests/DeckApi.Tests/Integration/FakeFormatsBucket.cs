@@ -11,6 +11,7 @@ public sealed class FakeFormatsBucket : IAsyncDisposable
 {
     private readonly WebApplication _app;
     private readonly ConcurrentDictionary<string, (string Path, int Version, string[] Refs)> _entries = new();
+    private readonly ConcurrentDictionary<string, string> _files = new();
     public string BaseUrl { get; private set; } = "";
     public string ManifestUrl => BaseUrl + "/manifest.json";
 
@@ -24,6 +25,7 @@ public sealed class FakeFormatsBucket : IAsyncDisposable
             .ToArray())));
         _app.MapGet("/{file}", (string file) =>
         {
+            if (_files.TryGetValue(file, out var content)) return Results.Text(content, "application/json");
             var entry = _entries.FirstOrDefault(e => e.Value.Path == file);
             return entry.Key is null
                 ? Results.NotFound()
@@ -32,6 +34,11 @@ public sealed class FakeFormatsBucket : IAsyncDisposable
     }
 
     public void Publish(string id, string path, int version, params string[] refs) => _entries[id] = (path, version, refs);
+
+    /// <summary>Any other file, e.g. CardApi's <c>deck-formats.json</c>.</summary>
+    public void PublishFile(string name, string content) => _files[name] = content;
+
+    public string FileUrl(string name) => $"{BaseUrl}/{name}";
 
     public async Task StartAsync()
     {
