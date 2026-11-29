@@ -41,12 +41,14 @@ public class AlteredDraftSealedPoolClientTests
         var (client, draft) = Create();
         var deckId = Guid.NewGuid();
 
-        // altered-draft creates the deck first (DeckApi validates it: no pool yet)...
-        Assert.Null(await client.GetPoolCountsAsync(deckId, "sub", "token", CancellationToken.None));
+        // altered-draft creates the deck first (DeckApi validates it: no pool yet, a verdict)...
+        var notLinked = await client.GetPoolCountsAsync(deckId, "sub", "token", CancellationToken.None);
+        Assert.Null(notLinked.Pool);
+        Assert.False(notLinked.Unavailable);
 
         // ...then links it and saves the deck again: the 404 was not cached.
         draft.Pools[deckId] = Pool;
-        var pool = await client.GetPoolCountsAsync(deckId, "sub", "token", CancellationToken.None);
+        var pool = (await client.GetPoolCountsAsync(deckId, "sub", "token", CancellationToken.None)).Pool;
         Assert.Equal(1, pool!["ALT_CORE_B_AX_01_C"]);
 
         // A found pool is cached.
@@ -55,17 +57,33 @@ public class AlteredDraftSealedPoolClientTests
     }
 
     [Fact]
-    public async Task Errors_are_cached_briefly()
+    public async Task Errors_are_unavailable_not_a_verdict_and_cached_briefly()
     {
         var (client, draft) = Create();
         var deckId = Guid.NewGuid();
         draft.Status = HttpStatusCode.BadGateway;
 
-        Assert.Null(await client.GetPoolCountsAsync(deckId, "sub", "token", CancellationToken.None));
+        var failed = await client.GetPoolCountsAsync(deckId, "sub", "token", CancellationToken.None);
+        Assert.True(failed.Unavailable);
+        Assert.Null(failed.Pool);
         draft.Status = null;
         draft.Pools[deckId] = Pool;
-        Assert.Null(await client.GetPoolCountsAsync(deckId, "sub", "token", CancellationToken.None));
+        Assert.True((await client.GetPoolCountsAsync(deckId, "sub", "token", CancellationToken.None)).Unavailable);
         Assert.Single(draft.Asked);
+    }
+
+    [Fact]
+    public async Task A_failed_lookup_makes_the_whole_lookup_unavailable_unless_another_id_has_a_pool()
+    {
+        var (client, draft) = Create();
+        var deckId = Guid.NewGuid();
+        var legacyId = Guid.NewGuid();
+        draft.Status = HttpStatusCode.ServiceUnavailable;
+        Assert.True((await client.GetPoolCountsAsync([deckId, legacyId], "sub", "token", CancellationToken.None)).Unavailable);
+
+        // Without a caller there is nobody to ask for: a verdict (fails closed), not an outage.
+        var anonymous = await client.GetPoolCountsAsync([Guid.NewGuid()], null, null, CancellationToken.None);
+        Assert.False(anonymous.Unavailable);
     }
 
     [Fact]
@@ -77,14 +95,14 @@ public class AlteredDraftSealedPoolClientTests
 
         // Imported deck whose id was taken: altered-draft only knows the old-API id.
         draft.Pools[legacyId] = Pool;
-        Assert.NotNull(await client.GetPoolCountsAsync([deckId, legacyId], "sub", "token", CancellationToken.None));
+        Assert.NotNull((await client.GetPoolCountsAsync([deckId, legacyId], "sub", "token", CancellationToken.None)).Pool);
         Assert.Equal([deckId, legacyId], draft.Asked);
 
         // Deck created on DeckApi, recreated on the old API with a new id: the deck id wins.
         draft.Asked.Clear();
         var otherDeck = Guid.NewGuid();
         draft.Pools[otherDeck] = Pool;
-        Assert.NotNull(await client.GetPoolCountsAsync([otherDeck, Guid.NewGuid()], "sub", "token", CancellationToken.None));
+        Assert.NotNull((await client.GetPoolCountsAsync([otherDeck, Guid.NewGuid()], "sub", "token", CancellationToken.None)).Pool);
         Assert.Equal([otherDeck], draft.Asked);
     }
 }
