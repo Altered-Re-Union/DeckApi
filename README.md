@@ -42,6 +42,7 @@ altered-bga-api can read any deck by id with `X-Api-Key: <ApiKeys:Bga>`, like th
 These are new:
 - `POST /api/admin/decks/revalidate?format=standard[&seasons=all]` with header `X-Api-Key: <ApiKeys:Maintenance>`. It recomputes the legality of every deck of that format (drafts included) and returns counters. Sealed decks are skipped, because their pool can only be read with the owner's token.
 - `POST /api/admin/formats/season` and `GET /api/admin/formats/{format}/season` (`X-Api-Key: <ApiKeys:Maintenance>`): see [Switching season from the website](#switching-season-from-the-website).
+- `POST /api/admin/formats/reload` (`X-Api-Key: <ApiKeys:Maintenance>`): see [Rules published by CardApi](#rules-published-by-cardapi).
 - `GET /healthz`.
 
 ### Archived decks
@@ -106,6 +107,19 @@ Frontier (`frontier_s05`…). On save, it calls `POST /api/admin/formats/season`
 
 Errors: `400` for an id that is not `<format>_sNN` (e.g. the site's default `frontier`), `422` for an id missing from
 the manifest or with an empty allowlist, `502` when the manifest cannot be read. In every error case the current season does not change.
+
+### Rules published by CardApi
+
+CardApi is the referential of the formats: ban lists, seasons and every other rule are edited in the website admin
+and published as `deck-formats.json` (this README's `formats.json` shape, plus `version`) in the formats bucket,
+next to the season pools. With `Formats:ConfigUrl` set to that file:
+
+1. DeckApi reads it at startup, before serving requests. If it cannot be read, the embedded rules (or `Formats:ConfigPath`) stay.
+2. It checks it again every `Formats:ConfigRefreshSeconds` (ETag), and at once on `POST /api/admin/formats/reload`, which CardApi calls right after publishing.
+3. Each season's `uniqueAllowlist` is read next to the file. A file that is invalid or misses a pool is refused as a whole (`502` on the reload endpoint): the current rules stay.
+4. The formats whose rules or pools changed are revalidated in the background (`changed` in the reload answer).
+
+Seasons picked on the website (`POST /api/admin/formats/season`) still apply on top of the published rules.
 
 ### Additive fields on a deck
 
@@ -193,6 +207,8 @@ Deckfmt codec versions (shared with altered-bga-api and alteredcore-website's to
 | `Formats:ConfigPath` | empty | directory with a `formats.json` (and allowlists) overriding the embedded one; run the revalidate endpoint afterwards |
 | `Formats:ManifestUrl` | prod formats bucket `manifest.json` | where the season picked on the website is read from; preprod: `https://altered-reunion-formats-preprod.s3.fr-par.scw.cloud/manifest.json` |
 | `Formats:SelectionRefreshSeconds` | 60 | how often an instance reloads the season selections; 0 = startup only |
+| `Formats:ConfigUrl` | empty | CardApi's `deck-formats.json` (prod: `https://altered-reunion-formats-prod.s3.fr-par.scw.cloud/deck-formats.json`); empty = embedded rules only |
+| `Formats:ConfigRefreshSeconds` | 300 | how often `Formats:ConfigUrl` is checked; 0 = startup and reload endpoint only |
 | `AlteredDraft:BaseUrl` | `https://altered-draft.altered.re` | sealed pools; unavailable means sealed decks are invalid (fail closed) |
 | `Legacy:BaseUrl` | `https://decks.alteredcore.org` | empty disables the synchronisation |
 | `Legacy:TimeoutMs` | 2000 | |

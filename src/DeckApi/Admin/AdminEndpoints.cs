@@ -20,6 +20,22 @@ public static class AdminEndpoints
         app.MapPost("/api/admin/tournament-decks/sync", SyncTournamentDecks).RequireAuthorization(AuthPolicies.MaintenanceApiKey);
         app.MapPost("/api/admin/formats/season", SelectSeason).RequireAuthorization(AuthPolicies.MaintenanceApiKey);
         app.MapGet("/api/admin/formats/{format}/season", SeasonStatus).RequireAuthorization(AuthPolicies.MaintenanceApiKey);
+        app.MapPost("/api/admin/formats/reload", ReloadFormats).RequireAuthorization(AuthPolicies.MaintenanceApiKey);
+    }
+
+    /// <summary>
+    /// POST /api/admin/formats/reload — called by CardApi after it published <c>deck-formats.json</c>: reads it now
+    /// (instead of at the next <c>Formats:ConfigRefreshSeconds</c>) and revalidates the formats whose rules changed.
+    /// 503 without <c>Formats:ConfigUrl</c>, 502 when the file cannot be read or loaded (the current rules stay).
+    /// </summary>
+    private static async Task<IResult> ReloadFormats(Formats.FormatConfigRefresher refresher, CancellationToken ct)
+    {
+        if (refresher.ConfigUrl is null)
+            return Results.Problem("Formats:ConfigUrl is not configured.", statusCode: StatusCodes.Status503ServiceUnavailable);
+        var result = await refresher.RefreshAsync(force: true, revalidate: true, ct);
+        return result.Error is not null
+            ? Results.Problem(result.Error, statusCode: StatusCodes.Status502BadGateway)
+            : Results.Json(new { version = result.Version, changed = result.Changed, revalidating = result.Changed }, statusCode: StatusCodes.Status202Accepted);
     }
 
     /// <summary>POST /api/admin/tournament-decks/sync — runs the GameApi import now (it also runs every <c>GameApi:SyncMinutes</c>).</summary>

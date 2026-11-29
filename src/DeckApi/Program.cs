@@ -45,8 +45,12 @@ builder.Services.AddHttpClient<FormatsManifestClient>(c => c.Timeout = TimeSpan.
 builder.Services.AddScoped<FormatSeasonSelector>();
 builder.Services.AddSingleton<RevalidationQueue>();
 builder.Services.AddSingleton<FormatSeasonSelectionsLoader>();
+// Rules published by CardApi (Formats:ConfigUrl): ban lists, seasons, other rules. See FormatConfigRefresher.
+builder.Services.AddHttpClient(nameof(FormatConfigRefresher), c => c.Timeout = TimeSpan.FromSeconds(config.GetValue("Formats:ManifestTimeoutSeconds", 15)));
+builder.Services.AddSingleton<FormatConfigRefresher>();
 if (!isImport)
 {
+    builder.Services.AddHostedService(sp => sp.GetRequiredService<FormatConfigRefresher>());
     builder.Services.AddHostedService(sp => sp.GetRequiredService<FormatSeasonSelectionsLoader>());
     builder.Services.AddHostedService(sp => sp.GetRequiredService<RevalidationQueue>());
 }

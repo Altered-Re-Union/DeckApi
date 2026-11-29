@@ -48,6 +48,8 @@ public sealed class DeckApiFactory : WebApplicationFactory<Program>, IAsyncLifet
         builder.UseSetting("GameApi:SyncMinutes", "0"); // synced on demand through the admin endpoint
         builder.UseSetting("GameApi:PageSize", "1"); // exercises pagination
         builder.UseSetting("Formats:ManifestUrl", FormatsBucket.ManifestUrl);
+        // Not published by default (404): the embedded rules stay, as when CardApi has not published yet.
+        builder.UseSetting("Formats:ConfigUrl", FormatsBucket.FileUrl("deck-formats.json"));
     }
 
     public HttpClient ClientFor(string sub, string? pseudo = null, string scope = "openid read-decks write-deck")
@@ -76,6 +78,12 @@ public sealed class IntegrationCollection : ICollectionFixture<DeckApiFactory>
 }
 
 /// <summary>Own API instance: switching the Frontier season would change what the other integration tests see.</summary>
+[CollectionDefinition(Name)]
+public sealed class FormatReloadCollection : ICollectionFixture<DeckApiFactory>
+{
+    public const string Name = "format-reload";
+}
+
 [CollectionDefinition(Name)]
 public sealed class SeasonSwitchCollection : ICollectionFixture<DeckApiFactory>
 {
