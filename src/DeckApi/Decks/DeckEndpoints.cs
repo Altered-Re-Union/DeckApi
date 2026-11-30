@@ -75,15 +75,27 @@ public static class DeckEndpoints
         return Results.Json(new JsonArray(list.Select(d => (JsonNode)presenter.Render(d, locale)).ToArray()));
     }
 
-    /// <summary>GET /api/decks/{id} — public deck to anyone (counts a view), private deck to its owner only. Also accepts an old-API id.</summary>
-    private static async Task<IResult> Get(Guid id, HttpContext http, DeckDbContext db, DeckService service, DeckPresenter presenter, IConfiguration config, CancellationToken ct)
+    /// <summary>
+    /// GET /api/decks/{id} — public deck to anyone (counts a view), private deck to its owner only. Also accepts an old-API id.
+    /// An id unknown here, read with a bearer, may be a deck the caller just wrote on the old API (altered-draft still writes
+    /// sealed decks there, BGA then loads them by id from here): the caller's decks are pulled once before answering 404.
+    /// </summary>
+    private static async Task<IResult> Get(Guid id, HttpContext http, DeckDbContext db, DeckService service, LegacySyncService sync, DeckPresenter presenter, IConfiguration config, CancellationToken ct)
     {
+        var caller = http.CurrentUser();
+        var token = http.BearerToken();
+
         // The owner's own deck still pending validation (sealed deck imported from the old API): validated now, with their bearer.
-        if (http.CurrentUser() is { } caller && http.BearerToken() is not null)
+        if (caller is not null && token is not null)
             await service.RevalidatePendingAsync(caller, Caller(http, caller), ct, deckId: id);
 
-        var deck = await db.Decks.Include(d => d.User).Include(d => d.TournamentResults).AsNoTracking()
-            .FirstOrDefaultAsync(d => d.Id == id || d.LegacyId == id, ct);
+        var deck = await FindAsync(db, id, ct);
+        if (deck is null && caller is not null && token is not null && sync.Enabled)
+        {
+            // Only the caller's own old-API listing is pulled: someone else's deck can never be imported this way.
+            await sync.SyncUserAsync(caller, token, Caller(http, caller), ct);
+            deck = await FindAsync(db, id, ct);
+        }
         if (deck is null) return Problems.NotFound();
 
         // altered-bga-api reads any deck by id, like the old public GET /api/bga/decks/{id} (BGA only knows the id).
@@ -107,6 +119,10 @@ public static class DeckEndpoints
         var json = await presenter.RenderDetailAsync(deck, http.Request.Query["locale"].FirstOrDefault(), includeOwner: deck.IsPublic, ct);
         return Results.Json(json);
     }
+
+    private static Task<Deck?> FindAsync(DeckDbContext db, Guid id, CancellationToken ct) =>
+        db.Decks.Include(d => d.User).Include(d => d.TournamentResults).AsNoTracking()
+            .FirstOrDefaultAsync(d => d.Id == id || d.LegacyId == id, ct);
 
     private static async Task<IResult> Create(HttpContext http, DeckService service, DeckPresenter presenter, IFormatCatalog formats, CancellationToken ct)
     {
