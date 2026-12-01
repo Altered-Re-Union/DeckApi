@@ -11,6 +11,9 @@ namespace DeckApi.Deckfmt;
 /// assembly's embedded resources so a new version needs nothing but a new
 /// json file (see README for what still requires touching the structural
 /// Encode/Decode code: a genuinely new bit layout, not just new values).
+/// CardApi publishes the tables too (deckfmt/manifest.json): newer revisions
+/// and versions are loaded at runtime by DeckfmtTablesRefresher, so a new set
+/// needs no redeploy; the embedded ones stay the fallback.
 ///
 /// Adding a set/faction/rarity/product that fits the CURRENT bit-packing
 /// scheme is a data-only change: add it to the latest version's json. A
@@ -22,6 +25,9 @@ namespace DeckApi.Deckfmt;
 public sealed class DeckfmtConfig
 {
     public int Version { get; }
+
+    /// <summary>Revision of the table within its version: 1 for the embedded ones, CardApi appends sets as new revisions.</summary>
+    public int Revision { get; }
 
     /// <summary>
     /// When false, the 16-bit instance number is only read when Rarity ==
@@ -52,6 +58,7 @@ public sealed class DeckfmtConfig
     private DeckfmtConfig(Dto dto)
     {
         Version = dto.Version;
+        Revision = dto.Revision;
         InstanceNumberAppliesToAllRarities = dto.InstanceNumberAppliesToAllRarities;
 
         _setsById = dto.Sets.ToDictionary(
@@ -115,23 +122,32 @@ public sealed class DeckfmtConfig
         _ => throw new ArgumentException($"Unrecognized product: {code}"),
     };
 
-    private static readonly Dictionary<int, DeckfmtConfig> Versions = LoadAll();
+    // The tables in use: the embedded ones, then the ones CardApi publishes (DeckfmtTables, DeckfmtTablesRefresher).
+    public static int Latest => DeckfmtTables.Shared.Latest;
 
-    public static int Latest { get; } = Versions.Keys.Max();
-
-    public static bool IsKnownVersion(int version) => Versions.ContainsKey(version);
+    public static bool IsKnownVersion(int version) => DeckfmtTables.Shared.Versions.ContainsKey(version);
 
     public static DeckfmtConfig For(int version) =>
-        Versions.TryGetValue(version, out var config)
+        DeckfmtTables.Shared.Versions.TryGetValue(version, out var config)
             ? config
             : throw new DecodingException($"Invalid version ({version})");
 
-    private static Dictionary<int, DeckfmtConfig> LoadAll()
+    private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+
+    /// <summary>A table in the Deckfmt/Config/vN.json shape (CardApi's deckfmt/vN.rM.json adds <c>revision</c>).</summary>
+    public static DeckfmtConfig Parse(ReadOnlySpan<byte> json)
+    {
+        var dto = JsonSerializer.Deserialize<Dto>(json, JsonOptions) ?? throw new JsonException("Empty Deckfmt table.");
+        if (dto.Version < 1 || dto.Sets.Count == 0 || dto.Factions.Count == 0 || dto.Rarities.Count == 0)
+            throw new JsonException("Not a Deckfmt table: version, sets, factions and rarities are required.");
+        return new DeckfmtConfig(dto);
+    }
+
+    /// <summary>The embedded Deckfmt/Config/v*.json tables.</summary>
+    public static IReadOnlyList<DeckfmtConfig> LoadEmbedded()
     {
         var assembly = Assembly.GetExecutingAssembly();
-        var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
-
-        var configs = new Dictionary<int, DeckfmtConfig>();
+        var configs = new List<DeckfmtConfig>();
         foreach (var resourceName in assembly.GetManifestResourceNames())
         {
             if (!resourceName.Contains(".Deckfmt.Config.", StringComparison.Ordinal) ||
@@ -142,9 +158,9 @@ public sealed class DeckfmtConfig
 
             using var stream = assembly.GetManifestResourceStream(resourceName)
                 ?? throw new InvalidOperationException($"Could not open embedded resource {resourceName}");
-            var dto = JsonSerializer.Deserialize<Dto>(stream, options)
+            var dto = JsonSerializer.Deserialize<Dto>(stream, JsonOptions)
                 ?? throw new InvalidOperationException($"Empty deckfmt config resource {resourceName}");
-            configs[dto.Version] = new DeckfmtConfig(dto);
+            configs.Add(new DeckfmtConfig(dto));
         }
 
         if (configs.Count == 0)
@@ -155,9 +171,39 @@ public sealed class DeckfmtConfig
         return configs;
     }
 
+    /// <summary>
+    /// Why <paramref name="newer"/> (a later revision of this version) cannot replace this table, null when it can: it
+    /// must keep every set, faction, rarity and product with the same id and bits, so a blob already encoded decodes
+    /// exactly as before. It may only add codes.
+    /// </summary>
+    public string? CannotBeReplacedBy(DeckfmtConfig newer)
+    {
+        if (newer.Version != Version) return $"version {newer.Version} is not {Version}";
+        if (newer.InstanceNumberAppliesToAllRarities != InstanceNumberAppliesToAllRarities)
+            return "instanceNumberAppliesToAllRarities changed";
+        foreach (var (id, set) in _setsById)
+        {
+            if (!newer._setsById.TryGetValue(id, out var other) || other != set) return $"set {id} ({set.Code}) changed or removed";
+        }
+        foreach (var (kind, mine, theirs) in new[]
+                 {
+                     ("faction", _factionCodeById, newer._factionCodeById),
+                     ("rarity", _rarityCodeById, newer._rarityCodeById),
+                     ("product", _productCodeById, newer._productCodeById),
+                 })
+        {
+            foreach (var (id, code) in mine)
+            {
+                if (!theirs.TryGetValue(id, out var other) || other != code) return $"{kind} {id} ({code}) changed or removed";
+            }
+        }
+        return null;
+    }
+
     private sealed class Dto
     {
         public int Version { get; init; }
+        public int Revision { get; init; } = 1;
         public bool InstanceNumberAppliesToAllRarities { get; init; }
         public List<ProductDto> Products { get; init; } = [];
         public List<FactionDto> Factions { get; init; } = [];

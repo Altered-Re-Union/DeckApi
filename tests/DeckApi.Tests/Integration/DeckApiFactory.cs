@@ -40,6 +40,7 @@ public sealed class DeckApiFactory : WebApplicationFactory<Program>, IAsyncLifet
         builder.UseSetting("UniquesSearch:BaseUrl", "http://127.0.0.1:9");
         builder.UseSetting("UniquesSearch:TimeoutSeconds", "1");
         builder.UseSetting("AlteredDraft:BaseUrl", "");
+        builder.UseSetting("Deckfmt:ManifestUrl", ""); // the embedded tables: no network in tests
         builder.UseSetting("Legacy:BaseUrl", Legacy.BaseUrl);
         builder.UseSetting("ApiKeys:Maintenance", MaintenanceKey);
         builder.UseSetting("ApiKeys:Bga", BgaKey);
