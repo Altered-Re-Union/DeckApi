@@ -1,7 +1,5 @@
 using System.Net;
 using System.Net.Http.Headers;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using DeckApi.Admin;
 
@@ -9,8 +7,13 @@ namespace DeckApi.Formats;
 
 /// <summary>Outcome of one look at <c>Formats:ConfigUrl</c>.</summary>
 /// <param name="Version">The <c>version</c> CardApi wrote in the file, null when not loaded yet.</param>
-/// <param name="Changed">Formats whose rules changed (their decks are being revalidated).</param>
-public sealed record FormatConfigReload(bool Loaded, int? Version, IReadOnlyList<string> Changed, string? Error);
+/// <param name="Changed">Formats whose rules this file changed.</param>
+/// <param name="Revalidating">Formats queued for revalidation: the changed ones, plus any whose rules differ from the
+/// ones their decks were last revalidated against (<see cref="RevalidationQueue.EnqueueStaleAsync"/>).</param>
+public sealed record FormatConfigReload(bool Loaded, int? Version, IReadOnlyList<string> Changed, string? Error)
+{
+    public IReadOnlyList<string> Revalidating { get; init; } = [];
+}
 
 /// <summary>
 /// Follows the format rules CardApi publishes (<c>Formats:ConfigUrl</c>, its <c>deck-formats.json</c> in the formats
@@ -18,7 +21,10 @@ public sealed record FormatConfigReload(bool Loaded, int? Version, IReadOnlyList
 /// the API serves requests), every <c>Formats:ConfigRefreshSeconds</c> (default 300, 0 = startup only) and on
 /// <c>POST /api/admin/formats/reload</c>, which CardApi calls right after publishing. Season pool files
 /// (<c>uniqueAllowlist</c>) are read next to it. A file that cannot be read or loaded keeps the current rules.
-/// Formats whose rules changed are revalidated in the background.
+/// Formats whose rules changed are revalidated in the background. After each look (file changed or not), so are the
+/// formats whose rules are not the ones their decks were last revalidated against: a publication missed during a
+/// restart, a season that started on its date. At startup that check is the queue's (<see cref="RevalidationQueue"/>),
+/// once the season selections are loaded too.
 /// </summary>
 public sealed class FormatConfigRefresher(
     FormatCatalog catalog, IHttpClientFactory httpFactory, RevalidationQueue revalidations, IConfiguration config,
@@ -65,6 +71,23 @@ public sealed class FormatConfigRefresher(
     /// <param name="force">Reads the file even when its ETag did not change.</param>
     public async Task<FormatConfigReload> RefreshAsync(bool force, bool revalidate, CancellationToken ct)
     {
+        var result = await LoadAsync(force, ct);
+        if (!revalidate || !result.Loaded) return result;
+        foreach (var code in result.Changed) revalidations.Enqueue(code);
+        IReadOnlyList<string> stale = [];
+        try
+        {
+            stale = await revalidations.EnqueueStaleAsync(ct);
+        }
+        catch (Exception e) when (!ct.IsCancellationRequested)
+        {
+            logger.LogWarning(e, "Could not check which formats changed since their last revalidation");
+        }
+        return result with { Revalidating = result.Changed.Union(stale).Order(StringComparer.Ordinal).ToList() };
+    }
+
+    private async Task<FormatConfigReload> LoadAsync(bool force, CancellationToken ct)
+    {
         if (ConfigUrl is not { } url) return new FormatConfigReload(false, null, [], "Formats:ConfigUrl is not configured.");
         await _gate.WaitAsync(ct);
         try
@@ -89,15 +112,14 @@ public sealed class FormatConfigRefresher(
                          .OfType<string>().Distinct())
                 pools[name] = await http.GetByteArrayAsync(new Uri(url, name), ct);
 
-            var before = Fingerprints();
+            var before = FormatFingerprint.Of(catalog);
             catalog.Replace(file, name => pools.TryGetValue(name, out var pool) ? new MemoryStream(pool) : null);
-            var after = Fingerprints();
+            var after = FormatFingerprint.Of(catalog);
             var changed = after.Where(kv => before.GetValueOrDefault(kv.Key) != kv.Value).Select(kv => kv.Key).Order(StringComparer.Ordinal).ToList();
 
             _etag = response.Headers.ETag?.Tag;
             Version = version;
             LoadedAt = clock.GetUtcNow();
-            if (revalidate) foreach (var code in changed) revalidations.Enqueue(code);
             if (changed.Count > 0)
                 logger.LogInformation("Format rules v{Version} loaded from {Url}; changed: {Formats}", version, url, string.Join(", ", changed));
             return new FormatConfigReload(true, version, changed, null);
@@ -113,16 +135,4 @@ public sealed class FormatConfigRefresher(
             _gate.Release();
         }
     }
-
-    /// <summary>Per format: its current rules and unique pool, to tell which formats a new file changes.</summary>
-    private Dictionary<string, string> Fingerprints() => catalog.All.ToDictionary(
-        f => f.Code,
-        f =>
-        {
-            var rules = JsonSerializer.Serialize(f, FormatCatalog.JsonOptions)
-                + string.Join(',', f.EffectiveBanned) + "|" + string.Join(',', f.EffectiveSuspended) + "|"
-                + string.Join(',', (f.UniqueAllowlistRefs ?? []).Order(StringComparer.Ordinal));
-            return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(rules)));
-        },
-        StringComparer.Ordinal);
 }
