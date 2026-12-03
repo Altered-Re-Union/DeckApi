@@ -35,7 +35,7 @@ public static class AdminEndpoints
         var result = await refresher.RefreshAsync(force: true, revalidate: true, ct);
         return result.Error is not null
             ? Results.Problem(result.Error, statusCode: StatusCodes.Status502BadGateway)
-            : Results.Json(new { version = result.Version, changed = result.Changed, revalidating = result.Changed }, statusCode: StatusCodes.Status202Accepted);
+            : Results.Json(new { version = result.Version, changed = result.Changed, revalidating = result.Revalidating }, statusCode: StatusCodes.Status202Accepted);
     }
 
     /// <summary>POST /api/admin/tournament-decks/sync — runs the GameApi import now (it also runs every <c>GameApi:SyncMinutes</c>).</summary>

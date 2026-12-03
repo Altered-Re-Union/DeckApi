@@ -194,6 +194,13 @@ Deckfmt codec versions (shared with altered-bga-api and alteredcore-website's to
 - **v1**: initial layout. Frozen, so already-stored blobs keep decoding.
 - **v2** (current): MUSUBI goes from 5 to 7 number bits, because its numbers go up to 74. Also includes `EOLETOP` (20) and `EOLEOP` (21). Decks saved under v1 with MUSUBI cards in `extra_cards` still read correctly, and those cards move into `compressed` the next time the deck is saved.
 
+The tables are also published by CardApi (`deckfmt/manifest.json` in the formats bucket, `{latest, versions: [{version,
+revision, path, sha256}]}`): a new set is a new **revision** of the latest version, a set whose numbers no longer fit a
+new **version**. `DeckfmtTablesRefresher` reads the manifest at startup and every `Deckfmt:RefreshSeconds`, and loads a
+table when it is newer than the one in use, matches its sha256 and keeps every code of the revision it replaces (it may
+only add codes). Anything else is logged and the tables in use stay, the embedded ones at worst. New decks are encoded
+with the latest version loaded.
+
 ## Configuration
 
 | Key | Default | Notes |
@@ -209,6 +216,8 @@ Deckfmt codec versions (shared with altered-bga-api and alteredcore-website's to
 | `Formats:SelectionRefreshSeconds` | 60 | how often an instance reloads the season selections; 0 = startup only |
 | `Formats:ConfigUrl` | empty | CardApi's `deck-formats.json` (prod: `https://altered-reunion-formats-prod.s3.fr-par.scw.cloud/deck-formats.json`); empty = embedded rules only |
 | `Formats:ConfigRefreshSeconds` | 300 | how often `Formats:ConfigUrl` is checked; 0 = startup and reload endpoint only |
+| `Deckfmt:ManifestUrl` | prod formats bucket `deckfmt/manifest.json` | the Deckfmt tables CardApi publishes; empty = embedded tables only |
+| `Deckfmt:RefreshSeconds` | 600 | how often the manifest is checked; 0 = startup only |
 | `AlteredDraft:BaseUrl` | `https://altered-draft.altered.re` | sealed pools; unavailable means sealed decks are invalid (fail closed) |
 | `Legacy:BaseUrl` | `https://decks.alteredcore.org` | empty disables the synchronisation |
 | `Legacy:TimeoutMs` | 2000 | |

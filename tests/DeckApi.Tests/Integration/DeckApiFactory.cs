@@ -42,6 +42,7 @@ public sealed class DeckApiFactory : WebApplicationFactory<Program>, IAsyncLifet
         builder.UseSetting("UniquesSearch:BaseUrl", "http://127.0.0.1:9");
         builder.UseSetting("UniquesSearch:TimeoutSeconds", "1");
         builder.UseSetting("AlteredDraft:BaseUrl", AlteredDraft.BaseUrl);
+        builder.UseSetting("Deckfmt:ManifestUrl", ""); // the embedded tables: no network in tests
         builder.UseSetting("Legacy:BaseUrl", Legacy.BaseUrl);
         builder.UseSetting("ApiKeys:Maintenance", MaintenanceKey);
         builder.UseSetting("ApiKeys:Bga", BgaKey);
@@ -91,4 +92,11 @@ public sealed class FormatReloadCollection : ICollectionFixture<DeckApiFactory>
 public sealed class SeasonSwitchCollection : ICollectionFixture<DeckApiFactory>
 {
     public const string Name = "season-switch";
+}
+
+/// <summary>Own API instance: it loads new rules behind the API's back.</summary>
+[CollectionDefinition(Name)]
+public sealed class StaleRevalidationCollection : ICollectionFixture<DeckApiFactory>
+{
+    public const string Name = "stale-revalidation";
 }

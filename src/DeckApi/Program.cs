@@ -3,6 +3,7 @@ using DeckApi.Auth;
 using DeckApi.Cards;
 using DeckApi.Data;
 using DeckApi.Decks;
+using DeckApi.Deckfmt;
 using DeckApi.Formats;
 using DeckApi.Import;
 using DeckApi.Legacy;
@@ -54,6 +55,11 @@ if (!isImport)
     builder.Services.AddHostedService(sp => sp.GetRequiredService<FormatSeasonSelectionsLoader>());
     builder.Services.AddHostedService(sp => sp.GetRequiredService<RevalidationQueue>());
 }
+// Deckfmt tables published by CardApi (Deckfmt:ManifestUrl): new sets without a redeploy. See DeckfmtTablesRefresher.
+builder.Services.AddSingleton(DeckfmtTables.Shared);
+builder.Services.AddHttpClient(nameof(DeckfmtTablesRefresher), c => c.Timeout = TimeSpan.FromSeconds(config.GetValue("Deckfmt:TimeoutSeconds", 15)));
+builder.Services.AddSingleton<DeckfmtTablesRefresher>();
+if (!isImport) builder.Services.AddHostedService(sp => sp.GetRequiredService<DeckfmtTablesRefresher>());
 builder.Services.AddHttpClient<AlteredDraftSealedPoolClient>(c =>
 {
     // Optional: missing URL = sealed pools unavailable (sealed decks fail closed), never a startup failure.

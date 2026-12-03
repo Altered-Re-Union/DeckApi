@@ -326,6 +326,29 @@ namespace DeckApi.Data.Migrations
                     b.ToTable("deck_upvotes", (string)null);
                 });
 
+            modelBuilder.Entity("DeckApi.Data.FormatRevalidation", b =>
+                {
+                    b.Property<string>("Format")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("format");
+
+                    b.Property<string>("Fingerprint")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("fingerprint");
+
+                    b.Property<DateTimeOffset>("RevalidatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("revalidated_at");
+
+                    b.HasKey("Format")
+                        .HasName("pk_format_revalidations");
+
+                    b.ToTable("format_revalidations", (string)null);
+                });
+
             modelBuilder.Entity("DeckApi.Data.FormatSeasonSelection", b =>
                 {
                     b.Property<string>("Format")

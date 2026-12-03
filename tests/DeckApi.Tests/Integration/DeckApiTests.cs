@@ -218,6 +218,32 @@ public sealed class DeckApiTests(DeckApiFactory factory)
     }
 
     [Fact]
+    public async Task Reading_an_unknown_id_pulls_the_callers_decks_from_the_old_api()
+    {
+        // altered-draft writes on the old API, BGA (via altered-bga-api) reads by id here, before any listing.
+        var client = factory.ClientFor("user-get-pull");
+        var owner = DeckApiFactory.BearerOf(client);
+        var seeded = factory.Legacy.Seed(owner, "Written on the old API", TestCards.StandardAxDeck().Select(l => (l.Reference, l.Quantity)).ToArray());
+
+        var bga = new HttpRequestMessage(HttpMethod.Get, $"/api/decks/{seeded.Id}");
+        bga.Headers.Authorization = client.DefaultRequestHeaders.Authorization;
+        bga.Headers.Add("X-Api-Key", DeckApiFactory.BgaKey);
+        var response = await client.SendAsync(bga);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var deck = await Json(response);
+        Assert.Equal(seeded.Id.ToString(), deck["id"]!.GetValue<string>());
+        Assert.True(deck["legal"]!.GetValue<bool>());
+
+        // Someone else's old-API deck is never imported under the caller (only their own listing is pulled).
+        var other = factory.Legacy.Seed("Bearer someone-else", "Not yours", TestCards.StandardAxDeck().Select(l => (l.Reference, l.Quantity)).ToArray());
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync($"/api/decks/{other.Id}")).StatusCode);
+
+        // Anonymous callers never trigger a pull.
+        var anonymous = factory.CreateClient();
+        Assert.Equal(HttpStatusCode.NotFound, (await anonymous.GetAsync($"/api/decks/{Guid.NewGuid()}")).StatusCode);
+    }
+
+    [Fact]
     public async Task Unarchiving_a_deck_deleted_on_the_old_api_recreates_it_there()
     {
         var client = factory.ClientFor("user-unarchive");

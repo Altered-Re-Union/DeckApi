@@ -153,6 +153,18 @@ public sealed class DeckTournamentResult
     public DateTimeOffset ComputedAt { get; set; }
 }
 
+/// <summary>
+/// The rules a format's decks were last revalidated against (<see cref="Formats.FormatFingerprint"/>), so a change
+/// missed while no instance was listening (CardApi published during a restart, a revalidation cut short) is caught
+/// at the next startup or refresh. See <see cref="Admin.RevalidationQueue.EnqueueStaleAsync"/>.
+/// </summary>
+public sealed class FormatRevalidation
+{
+    public required string Format { get; set; }
+    public required string Fingerprint { get; set; }
+    public DateTimeOffset RevalidatedAt { get; set; }
+}
+
 /// <summary>Last position read in an external feed (e.g. GameApi's tournament decks).</summary>
 public sealed class SyncCursor
 {
