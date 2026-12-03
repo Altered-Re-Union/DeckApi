@@ -6,6 +6,17 @@ using Microsoft.Extensions.Caching.Memory;
 namespace DeckApi.Validation;
 
 /// <summary>
+/// Outcome of a sealed pool lookup. <see cref="Unavailable"/> (altered-draft unreachable, timed out or answering an
+/// error) is not a verdict on the deck: the validation keeps it pending instead of storing it as illegal. A missing
+/// pool (<see cref="Pool"/> null, not unavailable) is a verdict: no pool is linked to that deck.
+/// </summary>
+public sealed record SealedPoolLookup(IReadOnlyDictionary<string, int>? Pool, bool Unavailable)
+{
+    public static readonly SealedPoolLookup NotLinked = new(null, false);
+    public static readonly SealedPoolLookup Failed = new(null, true);
+}
+
+/// <summary>
 /// Sealed pool membership, ported from the PHP <c>AlteredDraftSealedPoolClient</c>:
 /// <c>GET {AlteredDraft:BaseUrl}/api/tournament-pool-by-deck?deckId=...</c> with the caller's own bearer
 /// (altered-draft resolves the Keycloak sub itself, so a caller only ever sees their own pool).
@@ -17,49 +28,61 @@ namespace DeckApi.Validation;
 ///
 /// Cached per (sub, deckId): 1 h on success, 30 s on an error. A 404 (no pool linked to that deck) is not cached:
 /// altered-draft creates the deck first and links it right after, and the next write must see the link.
-/// Returns null when no pool is found: the sealed validator then fails closed.
+/// No caller, or altered-draft not configured, is a definitive "not linked": the sealed validator then fails closed.
 /// </summary>
 public sealed class AlteredDraftSealedPoolClient(HttpClient http, IMemoryCache cache, ILogger<AlteredDraftSealedPoolClient> logger)
 {
     private sealed record PoolResponse(Dictionary<string, int>? Cards);
 
-    /// <summary>The pool of the first of <paramref name="deckIds"/> altered-draft knows (distinct ids, in order).</summary>
-    public async Task<IReadOnlyDictionary<string, int>?> GetPoolCountsAsync(IEnumerable<Guid> deckIds, string? sub, string? bearerToken, CancellationToken ct)
+    /// <summary>
+    /// The pool of the first of <paramref name="deckIds"/> altered-draft knows (distinct ids, in order). Unavailable
+    /// when no pool was found and at least one lookup failed: the missing link may only be a failed call.
+    /// </summary>
+    public async Task<SealedPoolLookup> GetPoolCountsAsync(IEnumerable<Guid> deckIds, string? sub, string? bearerToken, CancellationToken ct)
     {
+        var unavailable = false;
         foreach (var deckId in deckIds.Distinct())
-            if (await GetPoolCountsAsync(deckId, sub, bearerToken, ct) is { } pool) return pool;
-        return null;
+        {
+            var lookup = await GetPoolCountsAsync(deckId, sub, bearerToken, ct);
+            if (lookup.Pool is not null) return lookup;
+            unavailable |= lookup.Unavailable;
+        }
+        return unavailable ? SealedPoolLookup.Failed : SealedPoolLookup.NotLinked;
     }
 
-    public async Task<IReadOnlyDictionary<string, int>?> GetPoolCountsAsync(Guid deckId, string? sub, string? bearerToken, CancellationToken ct)
+    public async Task<SealedPoolLookup> GetPoolCountsAsync(Guid deckId, string? sub, string? bearerToken, CancellationToken ct)
     {
-        if (string.IsNullOrEmpty(sub) || string.IsNullOrEmpty(bearerToken) || http.BaseAddress is null) return null;
+        if (string.IsNullOrEmpty(sub) || string.IsNullOrEmpty(bearerToken) || http.BaseAddress is null) return SealedPoolLookup.NotLinked;
 
         var key = $"sealed-pool:{sub}:{deckId}";
-        if (cache.TryGetValue(key, out IReadOnlyDictionary<string, int>? cached)) return cached;
+        if (cache.TryGetValue(key, out SealedPoolLookup? cached) && cached is not null) return cached;
 
-        IReadOnlyDictionary<string, int>? pool = null;
-        var cacheable = true;
+        SealedPoolLookup result;
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, $"/api/tournament-pool-by-deck?deckId={deckId}");
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken);
             using var response = await http.SendAsync(request, ct);
             if (response.IsSuccessStatusCode)
-                pool = (await response.Content.ReadFromJsonAsync<PoolResponse>(ct))?.Cards;
+            {
+                var cards = (await response.Content.ReadFromJsonAsync<PoolResponse>(ct))?.Cards;
+                result = cards is null ? SealedPoolLookup.Failed : new SealedPoolLookup(cards, false);
+            }
             else
             {
-                cacheable = response.StatusCode != HttpStatusCode.NotFound;
                 logger.LogInformation("altered-draft pool lookup for deck {DeckId} returned {Status}", deckId, (int)response.StatusCode);
+                if (response.StatusCode == HttpStatusCode.NotFound) return SealedPoolLookup.NotLinked; // not cached, see above
+                result = SealedPoolLookup.Failed;
             }
         }
         catch (Exception e) when (e is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
         {
             if (ct.IsCancellationRequested) throw;
             logger.LogWarning(e, "altered-draft pool lookup failed for deck {DeckId}", deckId);
+            result = SealedPoolLookup.Failed;
         }
 
-        if (cacheable) cache.Set(key, pool, pool is null ? TimeSpan.FromSeconds(30) : TimeSpan.FromHours(1));
-        return pool;
+        cache.Set(key, result, result.Unavailable ? TimeSpan.FromSeconds(30) : TimeSpan.FromHours(1));
+        return result;
     }
 }

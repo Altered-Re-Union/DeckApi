@@ -8,7 +8,11 @@ namespace DeckApi.Validation;
 /// <summary>Identity of the HTTP caller, needed for sealed pool lookups (bearer forwarded to altered-draft).</summary>
 public sealed record CallerIdentity(string Sub, string? BearerToken);
 
-public enum ValidationOutcome { Validated, Cleared, CatalogUnavailable, SkippedNeedsCaller }
+/// <summary>
+/// <c>PoolUnavailable</c>: a sealed deck whose pool could not be read from altered-draft. Not a verdict: the deck is left
+/// pending (<c>ValidatedAt</c> null) and validated again on its owner's next read or listing.
+/// </summary>
+public enum ValidationOutcome { Validated, Cleared, CatalogUnavailable, SkippedNeedsCaller, PoolUnavailable }
 
 public sealed class DeckValidationService(ICardCatalog catalog, IFormatCatalog formats, AlteredDraftSealedPoolClient pools, TimeProvider clock)
 {
@@ -30,7 +34,7 @@ public sealed class DeckValidationService(ICardCatalog catalog, IFormatCatalog f
         }
 
         DeckContent.Apply(deck, lines, resolved);
-        return await ValidateAsync(deck, lines, resolved, caller, ct);
+        return await ValidateAsync(deck, lines, resolved, caller, contentChanged: true, ct);
     }
 
     /// <summary>Recomputes legality only (content unchanged), e.g. after a ban-list change.</summary>
@@ -47,10 +51,14 @@ public sealed class DeckValidationService(ICardCatalog catalog, IFormatCatalog f
         catch (CatalogUnavailableException)
         {
         }
-        return await ValidateAsync(deck, lines, resolved, caller, ct);
+        return await ValidateAsync(deck, lines, resolved, caller, contentChanged: false, ct);
     }
 
-    private async Task<ValidationOutcome> ValidateAsync(Deck deck, IReadOnlyList<DeckLine> lines, IReadOnlyDictionary<string, ResolvedCard>? resolved, CallerIdentity? caller, CancellationToken ct)
+    /// <param name="contentChanged">
+    /// The deck's cards may have changed (a write). When its sealed pool cannot be read, a changed deck is failed closed
+    /// but left pending (its previous verdict no longer applies); an unchanged one keeps its previous verdict.
+    /// </param>
+    private async Task<ValidationOutcome> ValidateAsync(Deck deck, IReadOnlyList<DeckLine> lines, IReadOnlyDictionary<string, ResolvedCard>? resolved, CallerIdentity? caller, bool contentChanged, CancellationToken ct)
     {
         var format = formats.Find(deck.Format);
         if (format is null)
@@ -70,7 +78,20 @@ public sealed class DeckValidationService(ICardCatalog catalog, IFormatCatalog f
             if (caller is null) return ValidationOutcome.SkippedNeedsCaller;
             // altered-draft links pools to DeckApi ids (imported decks kept their old-API id); the old-API id is a fallback.
             Guid[] ids = deck.LegacyId is { } legacyId ? [deck.Id, legacyId] : [deck.Id];
-            pool = CanonicalPool(await pools.GetPoolCountsAsync(ids, caller.Sub, caller.BearerToken, ct), catalog);
+            var lookup = await pools.GetPoolCountsAsync(ids, caller.Sub, caller.BearerToken, ct);
+            if (lookup.Unavailable)
+            {
+                // altered-draft could not be asked: no verdict. A transient error must never store the deck as illegal
+                // for good (BGA refuses illegal sealed decks); it is retried on the owner's next read or listing.
+                if (!contentChanged) return ValidationOutcome.PoolUnavailable;
+                var closed = DeckValidator.Validate(format, lines, resolved, sealedPool: null);
+                deck.ValidationErrors = closed.Errors.Count > 0 ? closed.Errors : null;
+                deck.LegalityDetail = closed.Detail;
+                deck.Legal = false;
+                deck.ValidatedAt = null;
+                return ValidationOutcome.PoolUnavailable;
+            }
+            pool = CanonicalPool(lookup.Pool, catalog);
         }
 
         var result = DeckValidator.Validate(format, lines, resolved, pool);

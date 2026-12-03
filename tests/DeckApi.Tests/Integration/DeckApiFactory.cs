@@ -19,6 +19,7 @@ public sealed class DeckApiFactory : WebApplicationFactory<Program>, IAsyncLifet
     public FakeLegacyApi Legacy { get; } = new();
     public FakeGameApi GameApi { get; } = new();
     public FakeFormatsBucket FormatsBucket { get; } = new();
+    public FakeAlteredDraft AlteredDraft { get; } = new();
 
     public async Task InitializeAsync()
     {
@@ -26,6 +27,7 @@ public sealed class DeckApiFactory : WebApplicationFactory<Program>, IAsyncLifet
         await Legacy.StartAsync();
         await GameApi.StartAsync();
         await FormatsBucket.StartAsync();
+        await AlteredDraft.StartAsync();
         _ = Services; // boot the app (runs migrations)
         Services.GetRequiredService<CardCatalog>().Replace(TestCards.Catalog(), DateTimeOffset.UtcNow);
     }
@@ -39,7 +41,7 @@ public sealed class DeckApiFactory : WebApplicationFactory<Program>, IAsyncLifet
         builder.UseSetting("Auth:DevSigningKey", DevKey);
         builder.UseSetting("UniquesSearch:BaseUrl", "http://127.0.0.1:9");
         builder.UseSetting("UniquesSearch:TimeoutSeconds", "1");
-        builder.UseSetting("AlteredDraft:BaseUrl", "");
+        builder.UseSetting("AlteredDraft:BaseUrl", AlteredDraft.BaseUrl);
         builder.UseSetting("Deckfmt:ManifestUrl", ""); // the embedded tables: no network in tests
         builder.UseSetting("Legacy:BaseUrl", Legacy.BaseUrl);
         builder.UseSetting("ApiKeys:Maintenance", MaintenanceKey);
@@ -68,6 +70,7 @@ public sealed class DeckApiFactory : WebApplicationFactory<Program>, IAsyncLifet
         await Legacy.DisposeAsync();
         await GameApi.DisposeAsync();
         await FormatsBucket.DisposeAsync();
+        await AlteredDraft.DisposeAsync();
         await Postgres.DisposeAsync();
     }
 }

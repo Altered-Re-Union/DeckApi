@@ -115,11 +115,15 @@ public sealed class DeckService(DeckDbContext db, DeckValidationService validati
     /// API's own legality is never trusted. Run on the owner's listing, and on reading one deck (<paramref name="deckId"/>:
     /// BGA gets sealed decks from altered-draft, never from the listing, then loads them by id with the player's bearer and
     /// refuses an illegal sealed deck). Bounded per call; the rest waits for the next listing.
+    /// Reading one deck also re-checks an illegal sealed deck: its pool may have been unreadable when it was validated
+    /// (stored as illegal before transient pool failures were kept pending). Cheap: the pool is cached per deck.
     /// </summary>
     public async Task RevalidatePendingAsync(User user, CallerIdentity caller, CancellationToken ct, Guid? deckId = null)
     {
-        var query = db.Decks.Where(d => d.UserId == user.Id && d.Source == DeckSource.User && d.ValidatedAt == null);
-        if (deckId is { } id) query = query.Where(d => d.Id == id || d.LegacyId == id);
+        var query = db.Decks.Where(d => d.UserId == user.Id && d.Source == DeckSource.User);
+        query = deckId is { } id
+            ? query.Where(d => (d.Id == id || d.LegacyId == id) && (d.ValidatedAt == null || (d.Format == SealedDecks.Format && !d.Legal)))
+            : query.Where(d => d.ValidatedAt == null);
         var pending = await query
             .OrderBy(d => d.CreatedAt)
             .Take(50)
