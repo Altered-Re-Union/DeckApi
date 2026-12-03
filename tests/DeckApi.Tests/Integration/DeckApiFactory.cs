@@ -90,3 +90,10 @@ public sealed class SeasonSwitchCollection : ICollectionFixture<DeckApiFactory>
 {
     public const string Name = "season-switch";
 }
+
+/// <summary>Own API instance: it loads new rules behind the API's back.</summary>
+[CollectionDefinition(Name)]
+public sealed class StaleRevalidationCollection : ICollectionFixture<DeckApiFactory>
+{
+    public const string Name = "stale-revalidation";
+}

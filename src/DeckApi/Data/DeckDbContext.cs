@@ -16,6 +16,7 @@ public sealed class DeckDbContext(DbContextOptions<DeckDbContext> options) : DbC
     public DbSet<DeckTournamentResult> DeckTournamentResults => Set<DeckTournamentResult>();
     public DbSet<SyncCursor> SyncCursors => Set<SyncCursor>();
     public DbSet<FormatSeasonSelection> FormatSeasonSelections => Set<FormatSeasonSelection>();
+    public DbSet<FormatRevalidation> FormatRevalidations => Set<FormatRevalidation>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -100,6 +101,14 @@ public sealed class DeckDbContext(DbContextOptions<DeckDbContext> options) : DbC
             e.Property(s => s.Season).HasMaxLength(20);
             e.Property(s => s.Label).HasMaxLength(100);
             e.Property(s => s.ManifestId).HasMaxLength(64);
+        });
+
+        b.Entity<FormatRevalidation>(e =>
+        {
+            e.ToTable("format_revalidations");
+            e.HasKey(r => r.Format);
+            e.Property(r => r.Format).HasMaxLength(50);
+            e.Property(r => r.Fingerprint).HasMaxLength(64);
         });
 
         b.Entity<CardCatalogSnapshot>(e =>
