@@ -20,6 +20,8 @@ public sealed class DeckDbContext(DbContextOptions<DeckDbContext> options) : DbC
 
     protected override void OnModelCreating(ModelBuilder b)
     {
+        b.HasPostgresExtension("unaccent");
+
         b.Entity<User>(e =>
         {
             e.ToTable("users");
