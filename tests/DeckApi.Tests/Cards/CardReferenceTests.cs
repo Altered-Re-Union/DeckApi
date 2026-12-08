@@ -33,6 +33,19 @@ public class CardReferenceTests
         Assert.Equal("ALT_COREKS_B_NE_1_C", CardReference.Parse("ALT_COREKS_A_NE_1_C").BoosterReference);
         Assert.Equal("ALT_CORE_B_AX_04_U_12", CardReference.Parse("ALT_CORE_B_AX_04_U_12").BoosterReference);
     }
+
+    [Fact]
+    public void A_fan_alt_art_is_the_family_of_the_card_it_repeats()
+    {
+        Assert.True(CardReference.IsWellFormed("FAN_RUA1_A_LY_102_C"));
+        var r = CardReference.Parse("FAN_RUA1_A_LY_102_C");
+        Assert.Equal("FAN", r.Prefix);
+        Assert.Equal("RUA1", r.Set);
+        Assert.Equal("LY_102", r.Family);
+        Assert.Equal("FAN_RUA1_B_LY_102_C", r.BoosterReference);
+        Assert.Equal("ALT", CardReference.Parse("ALT_CORE_B_AX_04_C").Prefix);
+        Assert.False(CardReference.TryParse("FOO_RUA1_A_LY_102_C", out _));
+    }
 }
 
 public class UniqueFactionRangesTests

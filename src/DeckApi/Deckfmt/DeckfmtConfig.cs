@@ -44,7 +44,14 @@ public sealed class DeckfmtConfig
     /// </summary>
     public bool InstanceNumberAppliesToAllRarities { get; }
 
-    public sealed record SetInfo(int Id, string Code, int NumberInFactionBits, bool LegacyRarityBits);
+    /// <summary>
+    /// <c>Prefix</c>: what the set's card ids start with, <c>ALT</c> (official cards, the default when the table names
+    /// none) or <c>FAN</c> (fan content, published by CardApi as <c>"prefix": "FAN"</c>). The wire format does not carry
+    /// it: the set id says it.
+    /// </summary>
+    public sealed record SetInfo(int Id, string Code, int NumberInFactionBits, bool LegacyRarityBits, string Prefix = DefaultPrefix);
+
+    public const string DefaultPrefix = "ALT";
 
     private readonly Dictionary<int, SetInfo> _setsById;
     private readonly Dictionary<string, SetInfo> _setsByCode;
@@ -62,9 +69,9 @@ public sealed class DeckfmtConfig
         InstanceNumberAppliesToAllRarities = dto.InstanceNumberAppliesToAllRarities;
 
         _setsById = dto.Sets.ToDictionary(
-            s => s.Id, s => new SetInfo(s.Id, s.Code, s.NumberInFactionBits, s.LegacyRarityBits));
+            s => s.Id, s => new SetInfo(s.Id, s.Code, s.NumberInFactionBits, s.LegacyRarityBits, s.Prefix ?? DefaultPrefix));
         _setsByCode = dto.Sets.ToDictionary(
-            s => s.Code, s => new SetInfo(s.Id, s.Code, s.NumberInFactionBits, s.LegacyRarityBits));
+            s => s.Code, s => new SetInfo(s.Id, s.Code, s.NumberInFactionBits, s.LegacyRarityBits, s.Prefix ?? DefaultPrefix));
         _factionCodeById = dto.Factions.ToDictionary(f => f.Id, f => f.Code);
         _factionIdByCode = dto.Factions.ToDictionary(f => f.Code, f => f.Id);
         _rarityCodeById = dto.Rarities.ToDictionary(r => r.Id, r => r.Code);
@@ -235,5 +242,6 @@ public sealed class DeckfmtConfig
         public string Code { get; init; } = "";
         public int NumberInFactionBits { get; init; }
         public bool LegacyRarityBits { get; init; }
+        public string? Prefix { get; init; }
     }
 }

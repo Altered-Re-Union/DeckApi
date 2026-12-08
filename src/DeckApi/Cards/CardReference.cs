@@ -6,8 +6,10 @@ namespace DeckApi.Cards;
 public enum Rarity { Common, Rare1, Rare2, Unique, Exalted }
 
 /// <summary>
-/// A parsed Altered card reference: <c>ALT_{SET}_{PRODUCT}_{FACTION}_{NUM}_{RARITY}[_{SERIAL}]</c>.
+/// A parsed Altered card reference: <c>{PREFIX}_{SET}_{PRODUCT}_{FACTION}_{NUM}_{RARITY}[_{SERIAL}]</c>.
 /// Product is B (booster), A (alt art) or P (promo) — A and P are the same gameplay card as B.
+/// The prefix is <c>ALT</c> for official cards and <c>FAN</c> for fan content (CardApi's fan sets): a fan alt art keeps
+/// the faction and number of the card it repeats, so it is the same family.
 /// </summary>
 public sealed partial record CardReference(
     string Value,
@@ -16,7 +18,8 @@ public sealed partial record CardReference(
     string Faction,
     int Number,
     Rarity Rarity,
-    int? Serial)
+    int? Serial,
+    string Prefix = "ALT")
 {
     /// <summary>
     /// Gameplay family, <c>{FACTION}_{NUM:00}</c> (e.g. <c>AX_04</c>). Family numbers are global
@@ -48,10 +51,10 @@ public sealed partial record CardReference(
     };
 
     /// <summary>Same card as booster print (product B), keeping set, rarity and serial.</summary>
-    public string BoosterReference => Product == 'B' ? Value : BuildReference(Set, 'B', Faction, Number, RarityCode, Serial, Value);
+    public string BoosterReference => Product == 'B' ? Value : BuildReference(Prefix, Set, 'B', Faction, Number, RarityCode, Serial, Value);
 
     // Same leniency as the old API's DeckCard regex, then a stricter structural parse.
-    [GeneratedRegex(@"^ALT_([A-Z0-9]+)_([A-Z0-9]+)_([A-Z]+)_(\d+)_([A-Z0-9]+)(?:_(\d+))?$")]
+    [GeneratedRegex(@"^(?:ALT|FAN)_([A-Z0-9]+)_([A-Z0-9]+)_([A-Z]+)_(\d+)_([A-Z0-9]+)(?:_(\d+))?$")]
     private static partial Regex Pattern();
 
     /// <summary>Format accepted on write, identical to the old API's validation regex.</summary>
@@ -84,19 +87,19 @@ public sealed partial record CardReference(
         int? serial = m.Groups[6].Success ? int.Parse(m.Groups[6].Value) : null;
         if (rarity == Rarity.Unique && serial is null) return false;
 
-        reference = new CardReference(value, m.Groups[1].Value, product[0], faction, number, rarity.Value, serial);
+        reference = new CardReference(value, m.Groups[1].Value, product[0], faction, number, rarity.Value, serial, value[..3]);
         return true;
     }
 
     public static CardReference Parse(string value) =>
         TryParse(value, out var r) ? r : throw new FormatException($"Invalid card reference '{value}'.");
 
-    private static string BuildReference(string set, char product, string faction, int number, string rarity, int? serial, string original)
+    private static string BuildReference(string prefix, string set, char product, string faction, int number, string rarity, int? serial, string original)
     {
         // Preserve the original zero-padding of the number (COREKS_NE_1 quirk).
         var parts = original.Split('_');
         var num = parts.Length > 4 ? parts[4] : number.ToString("00");
-        var s = $"ALT_{set}_{product}_{faction}_{num}_{rarity}";
+        var s = $"{prefix}_{set}_{product}_{faction}_{num}_{rarity}";
         return serial is null ? s : $"{s}_{serial}";
     }
 
