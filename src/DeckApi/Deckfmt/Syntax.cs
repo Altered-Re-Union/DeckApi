@@ -3,8 +3,8 @@ using System.Text.RegularExpressions;
 namespace DeckApi.Deckfmt;
 
 /// <summary>
-/// Parses a card id string (e.g. "ALT_CORE_B_BR_03_C", "ALT_CORE_B_LY_07_U_12345"
-/// or "ALT_DUSTERCB_P_LY_65_C_015") into the ints EncodableCard's wire format
+/// Parses a card id string (e.g. "ALT_CORE_B_BR_03_C", "ALT_CORE_B_LY_07_U_12345",
+/// "ALT_DUSTERCB_P_LY_65_C_015" or the fan content's "FAN_RUA1_A_LY_102_C") into the ints EncodableCard's wire format
 /// uses, resolving set/faction/rarity/product codes through
 /// DeckfmtConfig.Latest -- this class is only ever used when encoding fresh
 /// text into a new blob, never when decoding an existing one (decoding uses
@@ -28,7 +28,8 @@ public class CardRefElements
     // that mislabeling is deterministic and set-wide (every bare "R" seen
     // in practice is one of those 162 cards), it's normalized to R1 here
     // rather than kept as a separate rarity -- see CardRefElements' ctor.
-    private static readonly Regex CardIdPattern = new(@"^ALT_(\w+)_(A|B|P)_(\w{2})_(\d+)_(C|R1|R2|R|U|E)(?:_(\d+|XXX))?$");
+    // The prefix is the set's (DeckfmtConfig.SetInfo.Prefix): ALT for official cards, FAN for fan content.
+    private static readonly Regex CardIdPattern = new(@"^(ALT|FAN)_(\w+)_(A|B|P)_(\w{2})_(\d+)_(C|R1|R2|R|U|E)(?:_(\d+|XXX))?$");
 
     public int SetCode { get; }
     public int? Product { get; }
@@ -45,14 +46,17 @@ public class CardRefElements
 
         var config = DeckfmtConfig.For(DeckfmtConfig.Latest);
 
-        SetCode = config.SetByCode(match.Groups[1].Value).Id;
-        Product = config.ProductId(match.Groups[2].Value);
-        Faction = config.FactionId(match.Groups[3].Value);
-        NumInFaction = int.Parse(match.Groups[4].Value);
-        var rarityCode = match.Groups[5].Value == "R" ? "R1" : match.Groups[5].Value;
+        var set = config.SetByCode(match.Groups[2].Value);
+        if (set.Prefix != match.Groups[1].Value)
+            throw new ArgumentException($"Card id '{id}' should start with {set.Prefix}_, the prefix of set {set.Code}");
+        SetCode = set.Id;
+        Product = config.ProductId(match.Groups[3].Value);
+        Faction = config.FactionId(match.Groups[4].Value);
+        NumInFaction = int.Parse(match.Groups[5].Value);
+        var rarityCode = match.Groups[6].Value == "R" ? "R1" : match.Groups[6].Value;
         Rarity = config.RarityId(rarityCode);
-        UniqNum = match.Groups[6].Success
-            ? (match.Groups[6].Value == "XXX" ? 0 : int.Parse(match.Groups[6].Value))
+        UniqNum = match.Groups[7].Success
+            ? (match.Groups[7].Value == "XXX" ? 0 : int.Parse(match.Groups[7].Value))
             : null;
 
         if (config.RarityCode(Rarity) == "U" && UniqNum == null)

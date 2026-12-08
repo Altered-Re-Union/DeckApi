@@ -149,7 +149,7 @@ public sealed class CardMatcher
         {
             var e = raw.Trim().ToUpperInvariant();
             if (e.Length == 0) continue;
-            if (e.StartsWith("ALT_", StringComparison.Ordinal)) { _refs.Add(e); continue; }
+            if (e.StartsWith("ALT_", StringComparison.Ordinal) || e.StartsWith("FAN_", StringComparison.Ordinal)) { _refs.Add(e); continue; }
             var parts = e.Split('_');
             if (parts.Length is < 2 or > 3 || !int.TryParse(parts[1], out var n))
                 throw new InvalidDataException($"Invalid ban-list entry '{raw}'.");

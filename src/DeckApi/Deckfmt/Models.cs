@@ -106,7 +106,7 @@ public class EncodableCard
         var setInfo = config.SetById(SetCode);
         var rarityCode = config.RarityCode(Rarity);
 
-        var id = $"ALT_{setInfo.Code}_{config.ProductCode(Product)}_{config.FactionCode(Faction)}_";
+        var id = $"{setInfo.Prefix}_{setInfo.Code}_{config.ProductCode(Product)}_{config.FactionCode(Faction)}_";
 
         // Special case: CoreKS' NE_1 (Mana Convergence) does not use a 0
         // prefix, unlike every other card on that set -- confirmed against
