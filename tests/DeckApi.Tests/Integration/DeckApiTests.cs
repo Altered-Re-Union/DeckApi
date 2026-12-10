@@ -168,6 +168,10 @@ public sealed class DeckApiTests(DeckApiFactory factory)
             var page = await Json(await anonymous.GetAsync($"/api/decks/public?name={Uri.EscapeDataString(query)}"));
             Assert.Contains(page["member"]!.AsArray(), m => m!["id"]!.GetValue<string>() == id);
         }
+
+        // Whitespace-only ?cardName= is ignored like whitespace-only ?name=, rather than matching 0 decks.
+        var blankCardName = await Json(await anonymous.GetAsync("/api/decks/public?cardName=%20%20"));
+        Assert.Contains(blankCardName["member"]!.AsArray(), m => m!["id"]!.GetValue<string>() == id);
     }
 
     [Fact]

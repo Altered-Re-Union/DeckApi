@@ -11,6 +11,8 @@ public class TextSearchTests
     [InlineData("Élémentaire de Kélon", "elementaire kelon", true)]
     [InlineData("Vaike, l’Énergéticienne", "l'energeticienne", true)]
     [InlineData("Cœur de la Forêt", "coeur foret", true)]
+    [InlineData("Großer Bwa", "grosser", true)]
+    [InlineData("GROẞER BWA", "grosser", true)]
     [InlineData("Élémentaire de Kélon", "elementaire bravos", false)]
     [InlineData(null, "mar", false)]
     [InlineData(null, "   ", true)]

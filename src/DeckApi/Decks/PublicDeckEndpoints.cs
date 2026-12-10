@@ -49,7 +49,7 @@ public static class PublicDeckEndpoints
             query = query.Where(d => d.CardReferences.Contains(cardRef));
         }
         if (DeckEndpoints.Single(q["family"]) is { } family) query = query.Where(d => d.CardFamilies.Contains(family.ToUpperInvariant()));
-        if (DeckEndpoints.Single(q["cardName"]) is { } cardName)
+        if (DeckEndpoints.Single(q["cardName"]) is { } cardName && !string.IsNullOrWhiteSpace(cardName))
         {
             // Names live in the in-memory card catalog: resolve to families, then use the GIN-indexed array.
             var families = catalog.FamiliesMatchingName(cardName).ToArray();

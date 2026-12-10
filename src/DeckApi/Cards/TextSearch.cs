@@ -80,7 +80,7 @@ public static class TextSearch
         'Ź' or 'Ż' or 'Ž' or 'ź' or 'ż' or 'ž' => "z",
         'Œ' or 'œ' => "oe",
         'Æ' or 'æ' => "ae",
-        'ß' => "ss",
+        'ß' or 'ẞ' => "ss",
         'Þ' or 'þ' => "th",
         _ => null,
     };
