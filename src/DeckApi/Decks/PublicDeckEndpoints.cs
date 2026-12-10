@@ -20,7 +20,7 @@ public static class PublicDeckEndpoints
     /// GET /api/decks/public — public, legal decks (drafts included: <c>isDraft</c> only hides a deck in BGA). Same pagination body as the old API
     /// (<c>member</c>, <c>totalItems</c>, <c>currentPage</c>, <c>lastPage</c>, <c>nextPage</c>, <c>previousPage</c>).
     /// Each member now carries <c>owner.pseudo</c>. Filters: <c>hero</c>, <c>faction</c>, <c>cardName</c>,
-    /// <c>cardReference</c>, <c>name</c> (now case-insensitive), <c>format</c>, <c>order[field]=asc|desc</c>;
+    /// <c>cardReference</c>, <c>name</c> (case- and accent-insensitive), <c>format</c>, <c>order[field]=asc|desc</c>;
     /// added: <c>family</c>. <c>legal</c> is still accepted, but illegal decks are never listed.
     /// <c>source</c>: <c>user</c> (default, the old behaviour), <c>tournament</c> (GameApi copies) or <c>all</c>.
     /// <c>season</c>: <c>frontier:S4</c>, or <c>S4</c> (with <c>format</c>, else the deck's own format).
@@ -49,14 +49,22 @@ public static class PublicDeckEndpoints
             query = query.Where(d => d.CardReferences.Contains(cardRef));
         }
         if (DeckEndpoints.Single(q["family"]) is { } family) query = query.Where(d => d.CardFamilies.Contains(family.ToUpperInvariant()));
-        if (DeckEndpoints.Single(q["cardName"]) is { } cardName)
+        if (DeckEndpoints.Single(q["cardName"]) is { } cardName && !string.IsNullOrWhiteSpace(cardName))
         {
             // Names live in the in-memory card catalog: resolve to families, then use the GIN-indexed array.
             var families = catalog.FamiliesMatchingName(cardName).ToArray();
             query = query.Where(d => d.CardFamilies.Any(f => families.Contains(f)));
         }
         if (DeckEndpoints.Single(q["name"]) is { } name)
-            query = query.Where(d => EF.Functions.ILike(d.Name, "%" + EscapeLike(name) + "%"));
+        {
+            foreach (var term in TextSearch.Terms(name))
+            {
+                var pattern = "%" + EscapeLike(term) + "%";
+                query = query.Where(d => EF.Functions.ILike(
+                    EF.Functions.Unaccent(d.Name).Replace("\u2019", "'").Replace("\u2018", "'"),
+                    pattern));
+            }
+        }
         if (DeckEndpoints.Single(q["format"]) is { } format)
         {
             var code = formats.Find(format)?.Code ?? format;

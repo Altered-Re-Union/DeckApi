@@ -116,7 +116,7 @@ public sealed class CardCatalog(UniqueFactionRanges ranges, IServiceScopeFactory
         var snapshot = _snapshot;
         if (snapshot is null || string.IsNullOrWhiteSpace(fragment)) return [];
         return snapshot.ByFamily.Values
-            .Where(f => f.Name.Values.Any(n => n.Contains(fragment, StringComparison.OrdinalIgnoreCase)))
+            .Where(f => f.Name.Values.Any(n => TextSearch.Matches(n, fragment)))
             .Select(f => f.Family)
             .ToList();
     }

@@ -155,6 +155,26 @@ public sealed class DeckApiTests(DeckApiFactory factory)
     }
 
     [Fact]
+    public async Task Public_name_filter_is_case_and_accent_insensitive()
+    {
+        var client = factory.ClientFor("user-accents", "AccentPlayer");
+        var created = await Json(await client.PostAsJsonAsync("/api/decks",
+            DeckBody("Élémentaire de Kélon — Cœur d’Or", TestCards.StandardAxDeck(), isPublic: true)));
+        var id = created["id"]!.GetValue<string>();
+
+        var anonymous = factory.CreateClient();
+        foreach (var query in new[] { "elementaire kelon", "ELEMENTAIRE", "coeur d'or" })
+        {
+            var page = await Json(await anonymous.GetAsync($"/api/decks/public?name={Uri.EscapeDataString(query)}"));
+            Assert.Contains(page["member"]!.AsArray(), m => m!["id"]!.GetValue<string>() == id);
+        }
+
+        // Whitespace-only ?cardName= is ignored like whitespace-only ?name=, rather than matching 0 decks.
+        var blankCardName = await Json(await anonymous.GetAsync("/api/decks/public?cardName=%20%20"));
+        Assert.Contains(blankCardName["member"]!.AsArray(), m => m!["id"]!.GetValue<string>() == id);
+    }
+
+    [Fact]
     public async Task Alt_art_overrides_are_optional_validated_and_pruned()
     {
         var client = factory.ClientFor("user-altart");
