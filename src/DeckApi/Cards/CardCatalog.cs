@@ -21,6 +21,7 @@ public interface ICardCatalog
 {
     bool IsLoaded { get; }
     DateTimeOffset? LoadedAt { get; }
+    int Count { get; }
     FamilyInfo? GetFamily(string family);
     CatalogCard? GetPrint(string reference);
 
@@ -67,9 +68,11 @@ public sealed class CardCatalog(UniqueFactionRanges ranges, IServiceScopeFactory
     }
 
     private volatile Snapshot? _snapshot;
+    private long _cacheGeneration;
 
     public bool IsLoaded => _snapshot is not null;
     public DateTimeOffset? LoadedAt => _snapshot?.LoadedAt;
+    public int Count => _snapshot?.ByReference.Count ?? 0;
 
     public void Replace(IReadOnlyCollection<CatalogCard> cards, DateTimeOffset loadedAt)
     {
@@ -97,6 +100,7 @@ public sealed class CardCatalog(UniqueFactionRanges ranges, IServiceScopeFactory
             byIdentity[group.Key] = new Identity(canonical.Value, group.Select(r => r.Set).Distinct().Order(StringComparer.Ordinal).ToArray());
         }
         _snapshot = new Snapshot(byRef, byFamily, byIdentity, loadedAt);
+        Interlocked.Increment(ref _cacheGeneration);
     }
 
     public FamilyInfo? GetFamily(string family) => _snapshot?.ByFamily.GetValueOrDefault(family);
@@ -181,12 +185,13 @@ public sealed class CardCatalog(UniqueFactionRanges ranges, IServiceScopeFactory
     public async Task<IReadOnlyDictionary<string, CatalogCard>> GetCardsAsync(IEnumerable<string> references, CancellationToken ct)
     {
         var snapshot = _snapshot;
+        var generation = Volatile.Read(ref _cacheGeneration);
         var result = new Dictionary<string, CatalogCard>(StringComparer.Ordinal);
         var missing = new List<string>();
         foreach (var value in references.Distinct())
         {
             if (snapshot?.ByReference.TryGetValue(value, out var print) == true) result[value] = print;
-            else if (cache.TryGetValue(CacheKey(value), out CatalogCard? cached) && cached is not null) result[value] = cached;
+            else if (cache.TryGetValue(CacheKey(generation, value), out CatalogCard? cached) && cached is not null) result[value] = cached;
             else missing.Add(value);
         }
 
@@ -197,7 +202,7 @@ public sealed class CardCatalog(UniqueFactionRanges ranges, IServiceScopeFactory
             var client = scope.ServiceProvider.GetRequiredService<UniquesSearchClient>();
             foreach (var card in await client.FetchByReferencesAsync(missing, ct))
             {
-                cache.Set(CacheKey(card.Reference), card, TimeSpan.FromHours(1));
+                cache.Set(CacheKey(generation, card.Reference), card, TimeSpan.FromHours(1));
                 result[card.Reference] = card;
             }
         }
@@ -208,5 +213,5 @@ public sealed class CardCatalog(UniqueFactionRanges ranges, IServiceScopeFactory
         return result;
     }
 
-    private static string CacheKey(string reference) => "card:" + reference;
+    private static string CacheKey(long generation, string reference) => $"card:{generation}:{reference}";
 }

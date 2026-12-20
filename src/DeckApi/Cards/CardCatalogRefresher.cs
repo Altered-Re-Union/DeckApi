@@ -12,6 +12,13 @@ namespace DeckApi.Cards;
 public sealed class CardCatalogRefresher(CardCatalog catalog, IServiceScopeFactory scopes, IConfiguration config, TimeProvider clock, ILogger<CardCatalogRefresher> logger) : BackgroundService
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private readonly SemaphoreSlim _refreshLock = new(1, 1);
+
+    public override void Dispose()
+    {
+        base.Dispose();
+        _refreshLock.Dispose();
+    }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -51,6 +58,7 @@ public sealed class CardCatalogRefresher(CardCatalog catalog, IServiceScopeFacto
 
     public async Task<bool> RefreshAsync(CancellationToken ct)
     {
+        await _refreshLock.WaitAsync(ct);
         try
         {
             using var scope = scopes.CreateScope();
@@ -77,6 +85,10 @@ public sealed class CardCatalogRefresher(CardCatalog catalog, IServiceScopeFacto
         {
             logger.LogWarning(e, "Card catalog refresh failed (catalog loaded: {Loaded})", catalog.IsLoaded);
             return false;
+        }
+        finally
+        {
+            _refreshLock.Release();
         }
     }
 }

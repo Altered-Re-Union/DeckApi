@@ -21,6 +21,19 @@ public static class AdminEndpoints
         app.MapPost("/api/admin/formats/season", SelectSeason).RequireAuthorization(AuthPolicies.MaintenanceApiKey);
         app.MapGet("/api/admin/formats/{format}/season", SeasonStatus).RequireAuthorization(AuthPolicies.MaintenanceApiKey);
         app.MapPost("/api/admin/formats/reload", ReloadFormats).RequireAuthorization(AuthPolicies.MaintenanceApiKey);
+        app.MapPost("/api/admin/cards/reload", ReloadCards).RequireAuthorization(AuthPolicies.MaintenanceApiKey);
+    }
+
+    /// <summary>
+    /// POST /api/admin/cards/reload — called by CardApi after publishing a search index: reloads the non-unique
+    /// card catalog from uniques-search-api now (instead of waiting for <c>Cards:RefreshMinutes</c>) and invalidates
+    /// cached unique lookups. Returns 502 when uniques-search-api cannot be read (the previous catalog stays).
+    /// </summary>
+    private static async Task<IResult> ReloadCards(Cards.CardCatalogRefresher refresher, Cards.ICardCatalog catalog, CancellationToken ct)
+    {
+        if (!await refresher.RefreshAsync(ct))
+            return Results.Problem("Failed to reload card catalog from uniques-search-api.", statusCode: StatusCodes.Status502BadGateway);
+        return Results.Json(new { loaded = catalog.IsLoaded, loadedAt = catalog.LoadedAt, count = catalog.Count });
     }
 
     /// <summary>
