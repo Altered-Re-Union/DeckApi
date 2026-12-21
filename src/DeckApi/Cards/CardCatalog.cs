@@ -52,13 +52,11 @@ public sealed class CardCatalog(UniqueFactionRanges ranges, IServiceScopeFactory
     public static readonly string[] CanonicalSetOrder = ["CORE", "COREKS", "ALIZE", "BISE", "CYCLONE", "DUSTER", "EOLE", "FUGUE"];
 
     private sealed record Identity(string Canonical, string[] Sets);
-    private sealed record FamilySearchEntry(string Family, string[] FoldedNames);
 
     private sealed record Snapshot(
         Dictionary<string, CatalogCard> ByReference,
         Dictionary<string, FamilyInfo> ByFamily,
         Dictionary<string, Identity> ByFamilyRarity,
-        FamilySearchEntry[] SearchIndex,
         DateTimeOffset LoadedAt);
 
     private static string IdentityKey(CardReference r) => $"{r.Family}_{r.RarityCode}";
@@ -99,16 +97,7 @@ public sealed class CardCatalog(UniqueFactionRanges ranges, IServiceScopeFactory
                 .First();
             byIdentity[group.Key] = new Identity(canonical.Value, group.Select(r => r.Set).Distinct().Order(StringComparer.Ordinal).ToArray());
         }
-        var searchIndex = byFamily.Values
-            .Select(f => new FamilySearchEntry(
-                f.Family,
-                f.Name.Values
-                    .Select(TextFilter.Fold)
-                    .Where(n => n.Length > 0)
-                    .Distinct(StringComparer.Ordinal)
-                    .ToArray()))
-            .ToArray();
-        _snapshot = new Snapshot(byRef, byFamily, byIdentity, searchIndex, loadedAt);
+        _snapshot = new Snapshot(byRef, byFamily, byIdentity, loadedAt);
     }
 
     public FamilyInfo? GetFamily(string family) => _snapshot?.ByFamily.GetValueOrDefault(family);
@@ -127,9 +116,9 @@ public sealed class CardCatalog(UniqueFactionRanges ranges, IServiceScopeFactory
     {
         var snapshot = _snapshot;
         if (snapshot is null || filter.IsEmpty) return [];
-        return snapshot.SearchIndex
-            .Where(entry => entry.FoldedNames.Any(n => filter.MatchesFolded(n)))
-            .Select(entry => entry.Family)
+        return snapshot.ByFamily.Values
+            .Where(f => f.Name.Values.Any(n => filter.Matches(n)))
+            .Select(f => f.Family)
             .ToList();
     }
 

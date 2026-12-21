@@ -15,6 +15,7 @@ public class TextFilterTests
     [InlineData("Cœur de la Forêt", "coeur foret", true)]
     [InlineData("Großer Bwa", "grosser", true)]
     [InlineData("GROẞER BWA", "grosser", true)]
+    [InlineData("Søren Łódź Đorđe Ștefan", "soren lodz dorde stefan", true)]
     [InlineData("Élémentaire de Kélon", "elementaire bravos", false)]
     [InlineData(null, "mar", false)]
     [InlineData(null, "   ", true)]
@@ -29,7 +30,7 @@ public class TextFilterTests
     public void Parse_deduplicates_and_caps_terms_and_escapes_sql_like_patterns()
     {
         var deduped = TextFilter.Parse("Élémentaire ELEMENTAIRE elementaire \u0301");
-        Assert.Equal(["elementaire"], deduped.Terms);
+        Assert.Equal(["Élémentaire"], deduped.Terms);
         Assert.Equal(["%Élémentaire%"], deduped.SqlLikePatterns);
 
         var capped = TextFilter.Parse("t1 t2 t3 t4 t5 t6 t7 t8 t9 t10 t11 t12");
