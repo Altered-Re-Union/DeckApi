@@ -158,20 +158,42 @@ public sealed class DeckApiTests(DeckApiFactory factory)
     public async Task Public_name_filter_is_case_and_accent_insensitive()
     {
         var client = factory.ClientFor("user-accents", "AccentPlayer");
-        var created = await Json(await client.PostAsJsonAsync("/api/decks",
-            DeckBody("Élémentaire de Kélon — Cœur d’Or", TestCards.StandardAxDeck(), isPublic: true)));
-        var id = created["id"]!.GetValue<string>();
+        var accented = await Json(await client.PostAsJsonAsync("/api/decks",
+            DeckBody("Élémentaire de Kélon — Cœur d’Or (Großer Bwa, Ștefan, 100%_test\\x)", TestCards.StandardAxDeck(), isPublic: true)));
+        var accentedId = accented["id"]!.GetValue<string>();
+
+        var unrelated = await Json(await client.PostAsJsonAsync("/api/decks",
+            DeckBody("Unrelated Deck 1000Xtest\\x", TestCards.StandardAxDeck(), isPublic: true)));
+        var unrelatedId = unrelated["id"]!.GetValue<string>();
 
         var anonymous = factory.CreateClient();
-        foreach (var query in new[] { "elementaire kelon", "ELEMENTAIRE", "coeur d'or" })
+        foreach (var query in new[]
+        {
+            "elementaire kelon",
+            "ELEMENTAIRE",
+            "coeur d'or",
+            "grosser bwa",
+            "GROẞER BWA",
+            "Ștefan",
+            "stefan",
+            @"100%_test\x",
+        })
         {
             var page = await Json(await anonymous.GetAsync($"/api/decks/public?name={Uri.EscapeDataString(query)}"));
-            Assert.Contains(page["member"]!.AsArray(), m => m!["id"]!.GetValue<string>() == id);
+            var members = page["member"]!.AsArray();
+            Assert.Contains(members, m => m!["id"]!.GetValue<string>() == accentedId);
+            Assert.DoesNotContain(members, m => m!["id"]!.GetValue<string>() == unrelatedId);
         }
 
-        // Whitespace-only ?cardName= is ignored like whitespace-only ?name=, rather than matching 0 decks.
+        var noMatch = await Json(await anonymous.GetAsync("/api/decks/public?name=elementaire+bravos"));
+        Assert.DoesNotContain(noMatch["member"]!.AsArray(), m => m!["id"]!.GetValue<string>() == accentedId);
+
+        // Multi-word case-insensitive ?cardName= matches the catalog, and whitespace-only ?cardName= is ignored.
+        var matchingCardName = await Json(await anonymous.GetAsync("/api/decks/public?cardName=CARD+AX+4"));
+        Assert.Contains(matchingCardName["member"]!.AsArray(), m => m!["id"]!.GetValue<string>() == accentedId);
+
         var blankCardName = await Json(await anonymous.GetAsync("/api/decks/public?cardName=%20%20"));
-        Assert.Contains(blankCardName["member"]!.AsArray(), m => m!["id"]!.GetValue<string>() == id);
+        Assert.Contains(blankCardName["member"]!.AsArray(), m => m!["id"]!.GetValue<string>() == accentedId);
     }
 
     [Fact]

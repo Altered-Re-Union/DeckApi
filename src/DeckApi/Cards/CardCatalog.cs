@@ -1,3 +1,4 @@
+using DeckApi.Search;
 using Microsoft.Extensions.Caching.Memory;
 
 namespace DeckApi.Cards;
@@ -30,7 +31,7 @@ public interface ICardCatalog
     /// (a serial only identifies a Unique within its set), as a booster print. Null when unknown / catalog not loaded.
     /// </summary>
     string? CanonicalReference(string reference);
-    IReadOnlyCollection<string> FamiliesMatchingName(string fragment);
+    IReadOnlyCollection<string> FamiliesMatchingName(TextFilter filter);
 
     /// <summary>Validation view of each reference. Throws <see cref="CatalogUnavailableException"/>.</summary>
     Task<IReadOnlyDictionary<string, ResolvedCard>> ResolveAsync(IEnumerable<string> references, CancellationToken ct);
@@ -51,11 +52,13 @@ public sealed class CardCatalog(UniqueFactionRanges ranges, IServiceScopeFactory
     public static readonly string[] CanonicalSetOrder = ["CORE", "COREKS", "ALIZE", "BISE", "CYCLONE", "DUSTER", "EOLE", "FUGUE"];
 
     private sealed record Identity(string Canonical, string[] Sets);
+    private sealed record FamilySearchEntry(string Family, string[] FoldedNames);
 
     private sealed record Snapshot(
         Dictionary<string, CatalogCard> ByReference,
         Dictionary<string, FamilyInfo> ByFamily,
         Dictionary<string, Identity> ByFamilyRarity,
+        FamilySearchEntry[] SearchIndex,
         DateTimeOffset LoadedAt);
 
     private static string IdentityKey(CardReference r) => $"{r.Family}_{r.RarityCode}";
@@ -96,7 +99,16 @@ public sealed class CardCatalog(UniqueFactionRanges ranges, IServiceScopeFactory
                 .First();
             byIdentity[group.Key] = new Identity(canonical.Value, group.Select(r => r.Set).Distinct().Order(StringComparer.Ordinal).ToArray());
         }
-        _snapshot = new Snapshot(byRef, byFamily, byIdentity, loadedAt);
+        var searchIndex = byFamily.Values
+            .Select(f => new FamilySearchEntry(
+                f.Family,
+                f.Name.Values
+                    .Select(TextFilter.Fold)
+                    .Where(n => n.Length > 0)
+                    .Distinct(StringComparer.Ordinal)
+                    .ToArray()))
+            .ToArray();
+        _snapshot = new Snapshot(byRef, byFamily, byIdentity, searchIndex, loadedAt);
     }
 
     public FamilyInfo? GetFamily(string family) => _snapshot?.ByFamily.GetValueOrDefault(family);
@@ -111,13 +123,13 @@ public sealed class CardCatalog(UniqueFactionRanges ranges, IServiceScopeFactory
         return snapshot.ByFamilyRarity.GetValueOrDefault(IdentityKey(r))?.Canonical;
     }
 
-    public IReadOnlyCollection<string> FamiliesMatchingName(string fragment)
+    public IReadOnlyCollection<string> FamiliesMatchingName(TextFilter filter)
     {
         var snapshot = _snapshot;
-        if (snapshot is null || string.IsNullOrWhiteSpace(fragment)) return [];
-        return snapshot.ByFamily.Values
-            .Where(f => f.Name.Values.Any(n => TextSearch.Matches(n, fragment)))
-            .Select(f => f.Family)
+        if (snapshot is null || filter.IsEmpty) return [];
+        return snapshot.SearchIndex
+            .Where(entry => entry.FoldedNames.Any(n => filter.MatchesFolded(n)))
+            .Select(entry => entry.Family)
             .ToList();
     }
 

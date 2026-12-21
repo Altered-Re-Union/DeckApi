@@ -3,6 +3,7 @@ using DeckApi.Auth;
 using DeckApi.Cards;
 using DeckApi.Data;
 using DeckApi.Formats;
+using DeckApi.Search;
 using DeckApi.Validation;
 using Microsoft.EntityFrameworkCore;
 
@@ -49,20 +50,20 @@ public static class PublicDeckEndpoints
             query = query.Where(d => d.CardReferences.Contains(cardRef));
         }
         if (DeckEndpoints.Single(q["family"]) is { } family) query = query.Where(d => d.CardFamilies.Contains(family.ToUpperInvariant()));
-        if (DeckEndpoints.Single(q["cardName"]) is { } cardName && !string.IsNullOrWhiteSpace(cardName))
+        if (TextFilter.Parse(DeckEndpoints.Single(q["cardName"])) is { IsEmpty: false } cardName)
         {
             // Names live in the in-memory card catalog: resolve to families, then use the GIN-indexed array.
             var families = catalog.FamiliesMatchingName(cardName).ToArray();
             query = query.Where(d => d.CardFamilies.Any(f => families.Contains(f)));
         }
-        if (DeckEndpoints.Single(q["name"]) is { } name)
+        if (TextFilter.Parse(DeckEndpoints.Single(q["name"])) is { IsEmpty: false } name)
         {
-            foreach (var term in TextSearch.Terms(name))
+            foreach (var pattern in name.SqlLikePatterns)
             {
-                var pattern = "%" + EscapeLike(term) + "%";
                 query = query.Where(d => EF.Functions.ILike(
                     EF.Functions.Unaccent(d.Name).Replace("\u2019", "'").Replace("\u2018", "'"),
-                    pattern));
+                    EF.Functions.Unaccent(pattern),
+                    "\\"));
             }
         }
         if (DeckEndpoints.Single(q["format"]) is { } format)
@@ -149,6 +150,4 @@ public static class PublicDeckEndpoints
             });
         return Results.Json(heroes);
     }
-
-    private static string EscapeLike(string value) => value.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
 }
