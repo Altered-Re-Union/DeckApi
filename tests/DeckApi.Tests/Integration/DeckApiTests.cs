@@ -155,6 +155,48 @@ public sealed class DeckApiTests(DeckApiFactory factory)
     }
 
     [Fact]
+    public async Task Public_name_filter_is_case_and_accent_insensitive()
+    {
+        var client = factory.ClientFor("user-accents", "AccentPlayer");
+        var accented = await Json(await client.PostAsJsonAsync("/api/decks",
+            DeckBody("Élémentaire de Kélon — Cœur d’Or (Großer Bwa, Ștefan, 100%_test\\x)", TestCards.StandardAxDeck(), isPublic: true)));
+        var accentedId = accented["id"]!.GetValue<string>();
+
+        var unrelated = await Json(await client.PostAsJsonAsync("/api/decks",
+            DeckBody("Unrelated Deck 1000Xtest\\x", TestCards.StandardAxDeck(), isPublic: true)));
+        var unrelatedId = unrelated["id"]!.GetValue<string>();
+
+        var anonymous = factory.CreateClient();
+        foreach (var query in new[]
+        {
+            "elementaire kelon",
+            "ELEMENTAIRE",
+            "coeur d'or",
+            "grosser bwa",
+            "GROẞER BWA",
+            "Ștefan",
+            "stefan",
+            @"100%_test\x",
+        })
+        {
+            var page = await Json(await anonymous.GetAsync($"/api/decks/public?name={Uri.EscapeDataString(query)}"));
+            var members = page["member"]!.AsArray();
+            Assert.Contains(members, m => m!["id"]!.GetValue<string>() == accentedId);
+            Assert.DoesNotContain(members, m => m!["id"]!.GetValue<string>() == unrelatedId);
+        }
+
+        var noMatch = await Json(await anonymous.GetAsync("/api/decks/public?name=elementaire+bravos"));
+        Assert.DoesNotContain(noMatch["member"]!.AsArray(), m => m!["id"]!.GetValue<string>() == accentedId);
+
+        // Multi-word case-insensitive ?cardName= matches the catalog, and whitespace-only ?cardName= is ignored.
+        var matchingCardName = await Json(await anonymous.GetAsync("/api/decks/public?cardName=CARD+AX+4"));
+        Assert.Contains(matchingCardName["member"]!.AsArray(), m => m!["id"]!.GetValue<string>() == accentedId);
+
+        var blankCardName = await Json(await anonymous.GetAsync("/api/decks/public?cardName=%20%20"));
+        Assert.Contains(blankCardName["member"]!.AsArray(), m => m!["id"]!.GetValue<string>() == accentedId);
+    }
+
+    [Fact]
     public async Task Alt_art_overrides_are_optional_validated_and_pruned()
     {
         var client = factory.ClientFor("user-altart");
