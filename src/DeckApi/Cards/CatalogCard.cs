@@ -26,6 +26,9 @@ public sealed class CatalogCard
     public bool? IsBanned { get; init; }
     public bool? IsSuspended { get; init; }
 
+    /// <summary>The card's abilities, each in its parts, in printed order: what a game engine builds a Unique from.</summary>
+    public List<Ability> Abilities { get; init; } = [];
+
     [JsonIgnore] public bool IsHero => CardType?.Reference?.Contains("HERO", StringComparison.OrdinalIgnoreCase) == true;
 
     /// <summary>
@@ -50,4 +53,7 @@ public sealed class CatalogCard
     public sealed record CodeName(string? Code, string? Name, string? Reference = null);
     public sealed record RefName(string? Reference, Dictionary<string, string>? Name);
     public sealed record RefOnly(string? Reference, string? Name);
+    /// <summary><c>Kind</c>: <c>main</c>, or <c>echo</c> for the support ability.</summary>
+    public sealed record Ability(string? Kind, AbilityPart? Trigger, AbilityPart? Condition, AbilityPart? Output);
+    public sealed record AbilityPart(int IdGd);
 }

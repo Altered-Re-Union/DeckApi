@@ -87,6 +87,7 @@ if (!isImport && config["GameApi:BaseUrl"] is { Length: > 0 } && config.GetValue
 
 builder.Services.AddScoped<DeckService>();
 builder.Services.AddScoped<DeckPresenter>();
+builder.Services.AddScoped<GameDeckPresenter>();
 builder.Services.AddScoped<LegacyImporter>();
 
 builder.Services.AddDeckApiAuth(config, builder.Environment);

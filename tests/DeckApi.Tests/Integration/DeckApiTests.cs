@@ -129,6 +129,37 @@ public sealed class DeckApiTests(DeckApiFactory factory)
     }
 
     [Fact]
+    public async Task A_deck_for_the_game_is_read_by_whoever_may_read_the_deck_and_by_the_lobby()
+    {
+        var owner = factory.ClientFor("user-game", "GamePlayer");
+        var anonymous = factory.CreateClient();
+        var body = DeckBody("For the game", TestCards.StandardAxDeck(), isPublic: true);
+        var pub = $"/api/decks/{(await Json(await owner.PostAsJsonAsync("/api/decks", body)))["id"]}";
+        var priv = $"/api/decks/{(await Json(await owner.PostAsJsonAsync("/api/decks", DeckBody("Private", TestCards.StandardAxDeck()))))["id"]}";
+
+        var deck = await Json(await anonymous.GetAsync($"{pub}/game"));
+        Assert.Equal("For the game", deck["name"]!.GetValue<string>());
+        Assert.Equal("standard", deck["format"]!.GetValue<string>());
+        Assert.Equal(39, deck["cardQuantity"]!.GetValue<int>());
+        Assert.True(deck["deckLegality"]!["resume"]!["globalValidity"]!.GetValue<bool>());
+        Assert.Equal(13, deck["deckCardsByType"]!["character"]!["deckUserListCard"]!.AsArray().Count);
+
+        // Playing a deck is not viewing it
+        Assert.Equal(1, (await Json(await anonymous.GetAsync(pub)))["viewCount"]!.GetValue<int>());
+
+        Assert.Equal(HttpStatusCode.OK, (await owner.GetAsync($"{priv}/game")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync($"{priv}/game")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await factory.ClientFor("user-game-other").GetAsync($"{priv}/game")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await anonymous.GetAsync($"/api/decks/{Guid.NewGuid()}/game")).StatusCode);
+        foreach (var (key, expected) in new[] { (DeckApiFactory.LobbyKey, HttpStatusCode.OK), ("another key", HttpStatusCode.Unauthorized) })
+        {
+            var request = new HttpRequestMessage(HttpMethod.Get, $"{priv}/game");
+            request.Headers.Add("X-Api-Key", key);
+            Assert.Equal(expected, (await anonymous.SendAsync(request)).StatusCode);
+        }
+    }
+
+    [Fact]
     public async Task Drafts_are_validated_and_listed_illegal_decks_are_not()
     {
         var client = factory.ClientFor("user-drafts", "DraftPlayer");

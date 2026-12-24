@@ -14,6 +14,7 @@ public sealed class DeckApiFactory : WebApplicationFactory<Program>, IAsyncLifet
     public const string DevKey = "integration-tests-signing-key";
     public const string MaintenanceKey = "integration-maintenance-key";
     public const string BgaKey = "integration-bga-key";
+    public const string LobbyKey = "integration-lobby-key";
 
     public PostgreSqlContainer Postgres { get; } = new PostgreSqlBuilder("postgres:17-alpine").Build();
     public FakeLegacyApi Legacy { get; } = new();
@@ -46,6 +47,7 @@ public sealed class DeckApiFactory : WebApplicationFactory<Program>, IAsyncLifet
         builder.UseSetting("Legacy:BaseUrl", Legacy.BaseUrl);
         builder.UseSetting("ApiKeys:Maintenance", MaintenanceKey);
         builder.UseSetting("ApiKeys:Bga", BgaKey);
+        builder.UseSetting("ApiKeys:Lobby", LobbyKey);
         builder.UseSetting("GameApi:BaseUrl", GameApi.BaseUrl);
         builder.UseSetting("GameApi:ApiKey", FakeGameApi.ApiKey);
         builder.UseSetting("GameApi:SyncMinutes", "0"); // synced on demand through the admin endpoint

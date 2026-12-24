@@ -22,6 +22,7 @@ public static class DeckEndpoints
         decks.MapGet("", ListMine).RequireAuthorization(AuthPolicies.ReadDecks);
         decks.MapPost("", Create).RequireAuthorization(AuthPolicies.WriteDecks);
         decks.MapGet("/{id:guid}", Get); // public decks stay anonymous; private ones need read-decks (checked inside)
+        decks.MapGet("/{id:guid}/game", GetForGame); // same access as above
         decks.MapPatch("/{id:guid}", Update).RequireAuthorization(AuthPolicies.WriteDecks);
         decks.MapPut("/{id:guid}", Update).RequireAuthorization(AuthPolicies.WriteDecks);
         decks.MapDelete("/{id:guid}", Delete).RequireAuthorization(AuthPolicies.WriteDecks);
@@ -82,6 +83,38 @@ public static class DeckEndpoints
     /// </summary>
     private static async Task<IResult> Get(Guid id, HttpContext http, DeckDbContext db, DeckService service, LegacySyncService sync, DeckPresenter presenter, IConfiguration config, CancellationToken ct)
     {
+        var (deck, isService, refused) = await ReadAsync(id, http, db, service, sync, config, ct);
+        if (deck is null) return refused!;
+
+        // No view counted for a service.
+        if (deck.IsPublic && !isService)
+        {
+            await db.Decks.Where(d => d.Id == deck.Id).ExecuteUpdateAsync(s => s.SetProperty(d => d.ViewCount, d => d.ViewCount + 1), ct);
+            deck.ViewCount++;
+        }
+
+        var json = await presenter.RenderDetailAsync(deck, http.Request.Query["locale"].FirstOrDefault(), includeOwner: deck.IsPublic, ct);
+        return Results.Json(json);
+    }
+
+    /// <summary>
+    /// GET /api/decks/{id}/game — the deck as Altered Arena's game engines read it (<see cref="GameDeckPresenter"/>), to whoever
+    /// may read the deck: the app for its player, the lobby (<c>ApiKeys:Lobby</c>) for any deck a player brings. Playing a deck is
+    /// not viewing its page: no view counted. 503 when the contents of its Uniques cannot be read: a deck without them cannot be
+    /// played, and the app would keep it.
+    /// </summary>
+    private static async Task<IResult> GetForGame(Guid id, HttpContext http, DeckDbContext db, DeckService service, LegacySyncService sync, GameDeckPresenter presenter, IConfiguration config, CancellationToken ct)
+    {
+        var (deck, _, refused) = await ReadAsync(id, http, db, service, sync, config, ct);
+        if (deck is null) return refused!;
+        return await presenter.RenderAsync(deck, http.Request.Query["locale"].FirstOrDefault(), ct) is { } json
+            ? Results.Json(json)
+            : Problems.Unavailable("The card data of this deck's Uniques cannot be read right now.");
+    }
+
+    /// <summary>A deck the caller may read (public, their own, or any for a service with its key), or why not.</summary>
+    private static async Task<(Deck? Deck, bool IsService, IResult? Refused)> ReadAsync(Guid id, HttpContext http, DeckDbContext db, DeckService service, LegacySyncService sync, IConfiguration config, CancellationToken ct)
+    {
         var caller = http.CurrentUser();
         var token = http.BearerToken();
 
@@ -96,28 +129,20 @@ public static class DeckEndpoints
             await sync.SyncUserAsync(caller, token, Caller(http, caller), ct);
             deck = await FindAsync(db, id, ct);
         }
-        if (deck is null) return Problems.NotFound();
+        if (deck is null) return (null, false, Problems.NotFound());
 
-        // altered-bga-api reads any deck by id, like the old public GET /api/bga/decks/{id} (BGA only knows the id).
-        var isService = ApiKeyAuthenticationHandler.Matches(http.Request.Headers[ApiKeyAuthenticationHandler.HeaderName], config["ApiKeys:Bga"]);
-        if (isService)
-        {
-            // No view counted, owner visibility not enforced.
-        }
-        else if (deck.IsPublic)
-        {
-            await db.Decks.Where(d => d.Id == deck.Id).ExecuteUpdateAsync(s => s.SetProperty(d => d.ViewCount, d => d.ViewCount + 1), ct);
-            deck.ViewCount++;
-        }
-        else
+        // altered-bga-api and Altered Arena's lobby read any deck by id, like the old public GET /api/bga/decks/{id} (BGA only knows the id).
+        // Owner visibility is not enforced for them.
+        var key = http.Request.Headers[ApiKeyAuthenticationHandler.HeaderName];
+        if (ApiKeyAuthenticationHandler.Matches(key, config["ApiKeys:Bga"]) || ApiKeyAuthenticationHandler.Matches(key, config["ApiKeys:Lobby"]))
+            return (deck, true, null);
+        if (!deck.IsPublic)
         {
             var user = http.CurrentUser();
-            if (user is null) return Problems.Unauthorized();
-            if (user.Id != deck.UserId || !DeckClaims.CanRead(http.User, config)) return Problems.Forbidden();
+            if (user is null) return (null, false, Problems.Unauthorized());
+            if (user.Id != deck.UserId || !DeckClaims.CanRead(http.User, config)) return (null, false, Problems.Forbidden());
         }
-
-        var json = await presenter.RenderDetailAsync(deck, http.Request.Query["locale"].FirstOrDefault(), includeOwner: deck.IsPublic, ct);
-        return Results.Json(json);
+        return (deck, false, null);
     }
 
     private static Task<Deck?> FindAsync(DeckDbContext db, Guid id, CancellationToken ct) =>

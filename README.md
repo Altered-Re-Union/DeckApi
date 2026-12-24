@@ -40,6 +40,7 @@ Deck permissions are Keycloak client scopes. They are read from the access token
 altered-bga-api can read any deck by id with `X-Api-Key: <ApiKeys:Bga>`, like the old public `GET /api/bga/decks/{id}`.
 
 These are new:
+- `GET /api/decks/{id}/game` gives a deck as Altered Arena's game engines read it, in the shape of the old `GET /api/bga/decks/{id}`: the cards by type, the hero, the legality, and each Unique's costs, powers and abilities. It also gives the deck's `format`, and for a card shown in another print, `playsAs`, its canonical reference. Access is the same as `GET /api/decks/{id}`. Altered Arena's lobby reads any deck by id with `X-Api-Key: <ApiKeys:Lobby>`. No view is counted. It answers 503 when uniques-search-api cannot give the contents of the deck's Uniques.
 - `POST /api/admin/decks/revalidate?format=standard[&seasons=all]` with header `X-Api-Key: <ApiKeys:Maintenance>`. It recomputes the legality of every deck of that format (drafts included) and returns counters. Sealed decks are skipped, because their pool can only be read with the owner's token.
 - `POST /api/admin/formats/season` and `GET /api/admin/formats/{format}/season` (`X-Api-Key: <ApiKeys:Maintenance>`): see [Switching season from the website](#switching-season-from-the-website).
 - `POST /api/admin/formats/reload` (`X-Api-Key: <ApiKeys:Maintenance>`): see [Rules published by CardApi](#rules-published-by-cardapi).
@@ -223,6 +224,7 @@ with the latest version loaded.
 | `Legacy:TimeoutMs` | 2000 | |
 | `ApiKeys:Maintenance` | empty | key for the revalidate endpoint; empty means the endpoint is closed |
 | `ApiKeys:Bga` | empty | altered-bga-api's key to read any deck by id |
+| `ApiKeys:Lobby` | empty | the key of Altered Arena's lobby (`DECKS_API_KEY` there) to read any deck by id |
 | `GameApi:BaseUrl` | empty | GameApi; empty disables the tournament deck import |
 | `GameApi:ApiKey` | empty | GameApi's `ApiKeys:DeckApi` |
 | `GameApi:SyncMinutes` | 10 | import interval; 0 = only through the admin endpoint |
