@@ -17,18 +17,33 @@ namespace DeckApi.Decks;
 /// </summary>
 public sealed class GameDeckPresenter(ICardCatalog catalog)
 {
-    /// <summary>The deck; null when the contents of one of its Uniques cannot be read now (uniques-search-api unreachable).</summary>
+    /// <summary>The deck; null when the card catalog is not loaded or a Unique's contents cannot be read now.</summary>
     public async Task<JsonObject?> RenderAsync(Deck deck, string? locale, CancellationToken ct)
     {
+        if (!catalog.IsLoaded) return null;
+
         var cardLocale = locale ?? DeckPresenter.DefaultCardLocale;
         var lines = DeckContent.Read(deck)
-            .SelectMany(line => DeckCanonicalizer.Materialize([line], deck.AltArtOverrides).Select(print => (Canonical: line.Reference, Print: print)))
+            .SelectMany(line =>
+            {
+                var canonical = CanonicalOf(line.Reference);
+                return DeckCanonicalizer.Materialize([line], deck.AltArtOverrides)
+                    .Select(print => (Canonical: canonical, Print: print));
+            })
             .ToList();
-        var cards = await catalog.GetCardsAsync(lines.SelectMany(l => new[] { l.Print.Reference, l.Canonical }), ct);
-        var uniques = lines.Select(l => l.Canonical).Where(r => IsUnique(r) && !cards.ContainsKey(r)).ToList();
+
+        var (cards, upstreamFailed) = await catalog.LookupCardsAsync(
+            lines.SelectMany(l => new[] { QueryReference(l.Print.Reference), QueryReference(l.Canonical) }), ct);
+        var uniques = lines
+            .Select(l => l.Canonical)
+            .Where(r => IsUnique(r) && !cards.ContainsKey(QueryReference(r)))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
         if (uniques.Count > 0)
         {
-            // A Unique that does not exist stays without contents (the deck is illegal); one that does must not
+            // Upstream failed: do not trigger a second lookup in ResolveAsync, fail closed (503) immediately.
+            if (upstreamFailed) return null;
+            // SearchApi answered 200 OK: a Unique that does not exist stays without contents (the deck is illegal); one that does must not.
             var resolved = await catalog.ResolveAsync(uniques, ct);
             if (uniques.Any(r => resolved[r].Known)) return null;
         }
@@ -38,8 +53,9 @@ public sealed class GameDeckPresenter(ICardCatalog catalog)
         var count = 0;
         foreach (var (canonical, print) in lines)
         {
-            // A print missing from the card data (some promos): the card is its canonical one
-            var card = cards.GetValueOrDefault(print.Reference) ?? cards.GetValueOrDefault(canonical);
+            // A print missing from the card data (some promos, non-booster Uniques): the card is its canonical one
+            var card = cards.GetValueOrDefault(QueryReference(print.Reference))
+                       ?? cards.GetValueOrDefault(QueryReference(canonical));
             var type = card?.CardType?.Reference;
             var json = Card(print.Reference, canonical, card, cardLocale);
             var group = GroupOf(type);
@@ -49,12 +65,13 @@ public sealed class GameDeckPresenter(ICardCatalog catalog)
             lineGroup["deckUserListCard"]!.AsArray().Add(new JsonObject { ["quantity"] = print.Quantity, ["card"] = json });
         }
 
+        var faction = deck.HeroFaction ?? hero?["mainFaction"]?["reference"]?.GetValue<string>();
         var result = new JsonObject
         {
             ["id"] = deck.Id.ToString(),
             ["name"] = deck.Name,
             ["format"] = deck.Format,
-            ["faction"] = deck.HeroFaction is { } faction ? new JsonObject { ["reference"] = faction } : null,
+            ["faction"] = faction is not null ? new JsonObject { ["reference"] = faction } : null,
         };
         var resume = new JsonObject { ["globalValidity"] = deck.Legal };
         foreach (var rule in deck.LegalityDetail ?? []) resume[rule.Rule] = rule.Ok;
@@ -68,6 +85,13 @@ public sealed class GameDeckPresenter(ICardCatalog catalog)
         result["deckCardsByType"] = byType;
         return result;
     }
+
+    private string CanonicalOf(string reference) =>
+        catalog.CanonicalReference(reference)
+        ?? (CardReference.TryParse(reference, out var r) && r.IsUnique ? r.BoosterReference : reference);
+
+    private static string QueryReference(string reference) =>
+        CardReference.TryParse(reference, out var r) && r.IsUnique ? r.BoosterReference : reference;
 
     private static bool IsUnique(string reference) => CardReference.TryParse(reference, out var r) && r.IsUnique;
 
@@ -97,8 +121,9 @@ public sealed class GameDeckPresenter(ICardCatalog catalog)
         };
         if (unique)
         {
-            json["uniqueReduced"] = new JsonArray(card.Abilities
-                .OrderBy(a => a.Kind == "echo" ? 1 : 0)
+            json["uniqueReduced"] = new JsonArray((card.Abilities ?? [])
+                .OrderBy(a => string.Equals(a.Kind, "echo", StringComparison.OrdinalIgnoreCase) ? 1 : 0)
+                .ThenBy(a => a.Line ?? int.MaxValue)
                 .Select(a => (JsonNode)new JsonObject
                 {
                     ["effects"] = new JsonArray(new[] { a.Trigger, a.Condition, a.Output }

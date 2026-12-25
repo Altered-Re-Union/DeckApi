@@ -53,7 +53,7 @@ public sealed class CatalogCard
     public sealed record CodeName(string? Code, string? Name, string? Reference = null);
     public sealed record RefName(string? Reference, Dictionary<string, string>? Name);
     public sealed record RefOnly(string? Reference, string? Name);
-    /// <summary><c>Kind</c>: <c>main</c>, or <c>echo</c> for the support ability.</summary>
-    public sealed record Ability(string? Kind, AbilityPart? Trigger, AbilityPart? Condition, AbilityPart? Output);
+    /// <summary><c>Kind</c>: <c>main</c>, or <c>echo</c> for the support ability; <c>Line</c>: 1-based position within <c>Kind</c>.</summary>
+    public sealed record Ability(string? Kind, AbilityPart? Trigger, AbilityPart? Condition, AbilityPart? Output, int? Line = null);
     public sealed record AbilityPart(int IdGd);
 }

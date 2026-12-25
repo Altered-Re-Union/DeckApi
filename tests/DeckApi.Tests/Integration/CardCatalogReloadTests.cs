@@ -32,14 +32,15 @@ public sealed class FakeUniquesSearch : IAsyncDisposable
         _app = builder.Build();
         _app.MapPost("/api/v2/search", async (HttpRequest req) =>
         {
+            var form = await req.ReadFormAsync();
+            var refs = form["ref[]"].Where(r => !string.IsNullOrWhiteSpace(r)).Select(r => r!).ToList();
+            if (refs.Count > 0) Interlocked.Increment(ref _refLookups);
+
             if (_statusCode != StatusCodes.Status200OK)
                 return Results.StatusCode(_statusCode);
 
-            var form = await req.ReadFormAsync();
-            var refs = form["ref[]"].Where(r => !string.IsNullOrWhiteSpace(r)).Select(r => r!).ToList();
             if (refs.Count > 0)
             {
-                Interlocked.Increment(ref _refLookups);
                 var found = refs.Select(r => _byRef.GetValueOrDefault(r)).OfType<CatalogCard>().ToList();
                 return Results.Json(new { iter = new { total = found.Count }, cards = found });
             }

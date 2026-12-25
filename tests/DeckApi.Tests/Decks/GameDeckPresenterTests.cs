@@ -30,23 +30,31 @@ public class GameDeckPresenterTests
         """, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
 
     /// <summary>The synthetic catalog, with a Unique's card when uniques-search-api answers.</summary>
-    private sealed class Catalog(CatalogCard? unique, bool known = true) : ICardCatalog
+    private sealed class Catalog(CatalogCard? unique, bool known = true, bool loaded = true, bool upstreamFailed = false) : ICardCatalog
     {
         private readonly CardCatalog _inner = TestCards.LoadedCatalog();
-        public bool IsLoaded => true;
-        public DateTimeOffset? LoadedAt => _inner.LoadedAt;
-        public int Count => _inner.Count;
-        public FamilyInfo? GetFamily(string family) => _inner.GetFamily(family);
-        public CatalogCard? GetPrint(string reference) => _inner.GetPrint(reference);
-        public string? CanonicalReference(string reference) => _inner.CanonicalReference(reference);
-        public IReadOnlyCollection<string> FamiliesMatchingName(TextFilter filter) => _inner.FamiliesMatchingName(filter);
+        public int ResolveCalls { get; private set; }
+        public bool IsLoaded => loaded;
+        public DateTimeOffset? LoadedAt => loaded ? _inner.LoadedAt : null;
+        public int Count => loaded ? _inner.Count : 0;
+        public FamilyInfo? GetFamily(string family) => loaded ? _inner.GetFamily(family) : null;
+        public CatalogCard? GetPrint(string reference) => loaded ? _inner.GetPrint(reference) : null;
+        public string? CanonicalReference(string reference) => loaded ? _inner.CanonicalReference(reference) : null;
+        public IReadOnlyCollection<string> FamiliesMatchingName(TextFilter filter) => loaded ? _inner.FamiliesMatchingName(filter) : [];
 
-        public Task<IReadOnlyDictionary<string, ResolvedCard>> ResolveAsync(IEnumerable<string> references, CancellationToken ct) =>
-            Task.FromResult<IReadOnlyDictionary<string, ResolvedCard>>(references.Distinct().ToDictionary(r => r, _ => new ResolvedCard(null, known, false, null, null)));
+        public Task<IReadOnlyDictionary<string, ResolvedCard>> ResolveAsync(IEnumerable<string> references, CancellationToken ct)
+        {
+            ResolveCalls++;
+            if (!loaded) throw new CatalogUnavailableException();
+            return Task.FromResult<IReadOnlyDictionary<string, ResolvedCard>>(references.Distinct().ToDictionary(r => r, _ => new ResolvedCard(null, known, false, null, null)));
+        }
 
         public Task<IReadOnlyDictionary<string, CatalogCard>> GetCardsAsync(IEnumerable<string> references, CancellationToken ct) =>
             Task.FromResult<IReadOnlyDictionary<string, CatalogCard>>(references.Distinct()
-                .Select(r => r == unique?.Reference ? unique : _inner.GetPrint(r)).OfType<CatalogCard>().ToDictionary(c => c.Reference));
+                .Select(r => r == unique?.Reference ? unique : (loaded ? _inner.GetPrint(r) : null)).OfType<CatalogCard>().ToDictionary(c => c.Reference));
+
+        public async Task<CardLookupResult> LookupCardsAsync(IEnumerable<string> references, CancellationToken ct) =>
+            new(await GetCardsAsync(references, ct), upstreamFailed);
     }
 
     private static Deck Deck(params DeckLine[] lines)
@@ -67,6 +75,7 @@ public class GameDeckPresenterTests
     }
 
     private static readonly DeckLine[] Lines = [new(TestCards.AxHero, 1), new("ALT_CORE_B_AX_05_R1", 3), new(Unique, 1)];
+    private static readonly DeckLine[] NonUniqueLines = [new(TestCards.AxHero, 1), new("ALT_CORE_B_AX_05_R1", 3)];
 
     private static JsonObject CardOf(JsonObject deck, string group, string reference) =>
         deck["deckCardsByType"]![group]!["deckUserListCard"]!.AsArray().Select(l => l!["card"]!.AsObject()).Single(c => c["reference"]!.GetValue<string>() == reference);
@@ -116,5 +125,88 @@ public class GameDeckPresenterTests
         // One that does not exist stays in the deck, without contents: the deck is illegal, and the game says so
         var json = (await new GameDeckPresenter(new Catalog(null, known: false)).RenderAsync(Deck(Lines), null, default))!;
         Assert.Null(CardOf(json, "character", Unique)["elements"]);
+    }
+
+    [Fact]
+    public async Task Is_unavailable_when_catalog_is_not_loaded_for_both_unique_and_non_unique_decks()
+    {
+        var catalog = new Catalog(null, loaded: false);
+        Assert.Null(await new GameDeckPresenter(catalog).RenderAsync(Deck(Lines), null, default));
+        Assert.Null(await new GameDeckPresenter(catalog).RenderAsync(Deck(NonUniqueLines), null, default));
+        Assert.Equal(0, catalog.ResolveCalls);
+    }
+
+    [Fact]
+    public async Task Is_unavailable_immediately_when_upstream_lookup_fails_without_calling_resolve()
+    {
+        var catalog = new Catalog(null, known: false, upstreamFailed: true);
+        Assert.Null(await new GameDeckPresenter(catalog).RenderAsync(Deck(Lines), null, default));
+        Assert.Null(await new GameDeckPresenter(catalog).RenderAsync(Deck(new(TestCards.AxHero, 1), new("ALT_FUGUE_B_AX_04_U_1", 1)), null, default));
+        Assert.Equal(0, catalog.ResolveCalls);
+    }
+
+    [Fact]
+    public async Task Resolves_non_booster_unique_print_via_booster_reference_and_emits_playsAs()
+    {
+        const string nonBoosterUnique = "ALT_CORE_A_AX_04_U_1";
+        var deck = Deck(new(TestCards.AxHero, 1), new(nonBoosterUnique, 1));
+
+        var json = (await new GameDeckPresenter(new Catalog(UniqueCard)).RenderAsync(deck, "en", default))!;
+        var card = CardOf(json, "character", nonBoosterUnique);
+
+        Assert.Equal(Unique, card["playsAs"]!.GetValue<string>());
+        Assert.Equal("Card AX 4", card["name"]!.GetValue<string>());
+        Assert.NotNull(card["elements"]);
+        Assert.NotNull(card["uniqueReduced"]);
+    }
+
+    [Fact]
+    public async Task Emits_alterator_playsAs_for_alt_art_hero_and_falls_back_to_hero_faction()
+    {
+        // Pre-catalog deck: promo hero stored directly and HeroFaction left null
+        var deck = Deck(new("ALT_CORE_P_AX_01_C", 1), new("ALT_CORE_B_AX_05_R1", 3));
+        deck.HeroReference = null;
+        deck.HeroFaction = null;
+        deck.AltArtOverrides = null;
+
+        var json = (await new GameDeckPresenter(new Catalog(UniqueCard)).RenderAsync(deck, "en", default))!;
+
+        Assert.Equal("AX", json["faction"]!["reference"]!.GetValue<string>());
+        Assert.Equal("ALT_CORE_P_AX_01_C", json["alterator"]!["reference"]!.GetValue<string>());
+        Assert.Equal(TestCards.AxHero, json["alterator"]!["playsAs"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Orders_abilities_by_kind_case_insensitively_and_line_and_handles_null_abilities()
+    {
+        var outOfOrder = JsonSerializer.Deserialize<CatalogCard>("""
+            {
+              "reference": "ALT_CORE_B_AX_04_U_1",
+              "name": { "en_US": "Card AX 4" },
+              "cardType": { "reference": "CHARACTER" }, "rarity": { "reference": "UNIQUE" }, "faction": { "code": "AX" },
+              "mainCost": 3, "recallCost": 2,
+              "abilities": [
+                { "kind": "ECHO", "line": 1, "output": { "idGd": 338 } },
+                { "kind": "MAIN", "line": 2, "output": { "idGd": 500 } },
+                { "kind": "main", "line": 1, "output": { "idGd": 152 } }
+              ]
+            }
+            """, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+
+        var json = (await new GameDeckPresenter(new Catalog(outOfOrder)).RenderAsync(Deck(Lines), "en", default))!;
+        Assert.Equal("""[{"effects":[152]},{"effects":[500]},{"effects":[338]}]""",
+            CardOf(json, "character", Unique)["uniqueReduced"]!.ToJsonString());
+
+        var nullAbilities = JsonSerializer.Deserialize<CatalogCard>("""
+            {
+              "reference": "ALT_CORE_B_AX_04_U_1",
+              "name": { "en_US": "Card AX 4" },
+              "cardType": { "reference": "CHARACTER" }, "rarity": { "reference": "UNIQUE" }, "faction": { "code": "AX" },
+              "abilities": null
+            }
+            """, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+
+        var nullJson = (await new GameDeckPresenter(new Catalog(nullAbilities)).RenderAsync(Deck(Lines), "en", default))!;
+        Assert.Equal("[]", CardOf(nullJson, "character", Unique)["uniqueReduced"]!.ToJsonString());
     }
 }

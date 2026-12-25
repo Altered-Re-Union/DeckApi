@@ -18,6 +18,8 @@ public sealed record ResolvedCard(CardReference? Reference, bool Known, bool IsH
 
 public sealed class CatalogUnavailableException() : Exception("Card catalog is not loaded yet (uniques-search-api unreachable and no snapshot).");
 
+public sealed record CardLookupResult(IReadOnlyDictionary<string, CatalogCard> Cards, bool UpstreamFailed);
+
 public interface ICardCatalog
 {
     bool IsLoaded { get; }
@@ -39,6 +41,13 @@ public interface ICardCatalog
 
     /// <summary>Full card data for display; uniques are fetched (and cached) from uniques-search-api. Never throws.</summary>
     Task<IReadOnlyDictionary<string, CatalogCard>> GetCardsAsync(IEnumerable<string> references, CancellationToken ct);
+
+    /// <summary>
+    /// Like <see cref="GetCardsAsync"/>, also reporting whether the <c>uniques-search-api</c> lookup failed
+    /// (so callers can distinguish a missing card from an upstream outage). Never throws except on caller cancellation.
+    /// </summary>
+    async Task<CardLookupResult> LookupCardsAsync(IEnumerable<string> references, CancellationToken ct) =>
+        new(await GetCardsAsync(references, ct), false);
 }
 
 /// <summary>
@@ -171,10 +180,10 @@ public sealed class CardCatalog(UniqueFactionRanges ranges, IServiceScopeFactory
 
         if (needApi.Count > 0)
         {
-            var fetched = await GetCardsAsync(needApi.Select(r => r.Value), ct);
+            var fetched = await GetCardsAsync(needApi.Select(r => r.BoosterReference), ct);
             foreach (var r in needApi)
             {
-                result[r.Value] = fetched.TryGetValue(r.Value, out var card)
+                result[r.Value] = fetched.TryGetValue(r.BoosterReference, out var card)
                     ? new ResolvedCard(r, true, false, card.Faction?.Code, CatalogCard.Localize(card.Name, "en"))
                     : new ResolvedCard(r, false, false, null, null);
             }
@@ -183,7 +192,10 @@ public sealed class CardCatalog(UniqueFactionRanges ranges, IServiceScopeFactory
         return result;
     }
 
-    public async Task<IReadOnlyDictionary<string, CatalogCard>> GetCardsAsync(IEnumerable<string> references, CancellationToken ct)
+    public async Task<IReadOnlyDictionary<string, CatalogCard>> GetCardsAsync(IEnumerable<string> references, CancellationToken ct) =>
+        (await LookupCardsAsync(references, ct)).Cards;
+
+    public async Task<CardLookupResult> LookupCardsAsync(IEnumerable<string> references, CancellationToken ct)
     {
         var snapshot = _snapshot;
         var generation = Volatile.Read(ref _cacheGeneration);
@@ -196,7 +208,7 @@ public sealed class CardCatalog(UniqueFactionRanges ranges, IServiceScopeFactory
             else missing.Add(value);
         }
 
-        if (missing.Count == 0) return result;
+        if (missing.Count == 0) return new CardLookupResult(result, false);
         try
         {
             using var scope = scopes.CreateScope();
@@ -206,12 +218,14 @@ public sealed class CardCatalog(UniqueFactionRanges ranges, IServiceScopeFactory
                 cache.Set(CacheKey(generation, card.Reference), card, TimeSpan.FromHours(1));
                 result[card.Reference] = card;
             }
+            return new CardLookupResult(result, false);
         }
-        catch (Exception e) when (e is HttpRequestException or TaskCanceledException or InvalidDataException or System.Text.Json.JsonException)
+        catch (Exception e) when (e is HttpRequestException or InvalidDataException or System.Text.Json.JsonException
+                                  || (e is TaskCanceledException && !ct.IsCancellationRequested))
         {
             logger.LogWarning(e, "uniques-search-api lookup failed for {Count} references", missing.Count);
+            return new CardLookupResult(result, true);
         }
-        return result;
     }
 
     private static string CacheKey(long generation, string reference) => $"card:{generation}:{reference}";
