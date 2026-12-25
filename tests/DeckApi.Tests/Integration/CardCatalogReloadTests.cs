@@ -1,110 +1,18 @@
 using System.Net;
 using System.Net.Http.Json;
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using DeckApi.Cards;
 using DeckApi.Data;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Testcontainers.PostgreSql;
 
 namespace DeckApi.Tests.Integration;
 
-/// <summary>Fake uniques-search-api serving <c>POST /api/v2/search</c> (non-unique catalog + reference batch lookup).</summary>
-public sealed class FakeUniquesSearch : IAsyncDisposable
+public sealed class CardCatalogReloadFactory : SearchBackedDeckApiFactory
 {
-    private readonly WebApplication _app;
-    private volatile int _statusCode = StatusCodes.Status200OK;
-    private volatile List<CatalogCard> _nonUniques = [];
-    private volatile Dictionary<string, CatalogCard> _byRef = new(StringComparer.Ordinal);
-    public string BaseUrl { get; private set; } = "";
-    public int ReferenceLookupCount => Volatile.Read(ref _refLookups);
-    private int _refLookups;
-
-    public FakeUniquesSearch()
-    {
-        var builder = WebApplication.CreateSlimBuilder();
-        builder.WebHost.UseUrls("http://127.0.0.1:0");
-        _app = builder.Build();
-        _app.MapPost("/api/v2/search", async (HttpRequest req) =>
-        {
-            var form = await req.ReadFormAsync();
-            var refs = form["ref[]"].Where(r => !string.IsNullOrWhiteSpace(r)).Select(r => r!).ToList();
-            if (refs.Count > 0) Interlocked.Increment(ref _refLookups);
-
-            if (_statusCode != StatusCodes.Status200OK)
-                return Results.StatusCode(_statusCode);
-
-            if (refs.Count > 0)
-            {
-                var found = refs.Select(r => _byRef.GetValueOrDefault(r)).OfType<CatalogCard>().ToList();
-                return Results.Json(new { iter = new { total = found.Count }, cards = found });
-            }
-
-            var cards = _nonUniques;
-            return Results.Json(new { iter = new { total = cards.Count }, cards });
-        });
-    }
-
-    public void SetData(IEnumerable<CatalogCard> nonUniques, IEnumerable<CatalogCard>? uniques = null)
-    {
-        _statusCode = StatusCodes.Status200OK;
-        var nuList = nonUniques.ToList();
-        _nonUniques = nuList;
-        var map = new Dictionary<string, CatalogCard>(StringComparer.Ordinal);
-        foreach (var c in nuList) map[c.Reference] = c;
-        if (uniques is not null)
-            foreach (var u in uniques) map[u.Reference] = u;
-        _byRef = map;
-    }
-
-    public void FailWith(int statusCode) => _statusCode = statusCode;
-
-    public async Task StartAsync()
-    {
-        await _app.StartAsync();
-        BaseUrl = _app.Urls.First();
-    }
-
-    public ValueTask DisposeAsync() => _app.DisposeAsync();
-}
-
-public sealed class CardCatalogReloadFactory : WebApplicationFactory<Program>, IAsyncLifetime
-{
-    public const string MaintenanceKey = "integration-maintenance-key";
-    public PostgreSqlContainer Postgres { get; } = new PostgreSqlBuilder("postgres:17-alpine").Build();
-    public FakeUniquesSearch Search { get; } = new();
-
-    public async Task InitializeAsync()
-    {
-        await Postgres.StartAsync();
-        Search.SetData([MakeNonUnique("At Dusk — Draw a card.")], [MakeUnique("At Dusk — Boost 1.")]);
-        await Search.StartAsync();
-        _ = Services;
-    }
-
-    protected override void ConfigureWebHost(IWebHostBuilder builder)
-    {
-        builder.UseEnvironment("Testing");
-        builder.UseSetting("ConnectionStrings:decks", Postgres.GetConnectionString());
-        builder.UseSetting("Database:MigrateOnStartup", "true");
-        builder.UseSetting("Keycloak:BaseUrl", "");
-        builder.UseSetting("Auth:DevSigningKey", DeckApiFactory.DevKey);
-        builder.UseSetting("UniquesSearch:BaseUrl", Search.BaseUrl);
-        builder.UseSetting("UniquesSearch:TimeoutSeconds", "5");
-        builder.UseSetting("Cards:RefreshMinutes", "60");
-        builder.UseSetting("Deckfmt:ManifestUrl", "");
-        builder.UseSetting("Legacy:BaseUrl", "");
-        builder.UseSetting("GameApi:BaseUrl", "");
-        builder.UseSetting("Formats:ManifestUrl", "");
-        builder.UseSetting("Formats:ConfigUrl", "");
-        builder.UseSetting("ApiKeys:Maintenance", MaintenanceKey);
-        builder.UseSetting("ApiKeys:Bga", DeckApiFactory.BgaKey);
-    }
+    protected override void ConfigureSearch(FakeUniquesSearch search) =>
+        search.SetData([MakeNonUnique("At Dusk — Draw a card.")], [MakeUnique("At Dusk — Boost 1.")]);
 
     public static CatalogCard MakeNonUnique(string mainEffectEn) => new()
     {
@@ -125,13 +33,6 @@ public sealed class CardCatalogReloadFactory : WebApplicationFactory<Program>, I
         Rarity = new("UNIQUE", "Unique"),
         MainEffect = new() { ["en_US"] = mainEffectEn },
     };
-
-    async Task IAsyncLifetime.DisposeAsync()
-    {
-        await base.DisposeAsync();
-        await Search.DisposeAsync();
-        await Postgres.DisposeAsync();
-    }
 }
 
 /// <summary>CardApi triggers <c>POST /api/admin/cards/reload</c> after publishing a search index.</summary>
@@ -144,7 +45,7 @@ public sealed class CardCatalogReloadTests : IClassFixture<CardCatalogReloadFact
     private static HttpRequestMessage ReloadRequest()
     {
         var req = new HttpRequestMessage(HttpMethod.Post, "/api/admin/cards/reload");
-        req.Headers.Add("X-Api-Key", CardCatalogReloadFactory.MaintenanceKey);
+        req.Headers.Add("X-Api-Key", DeckApiFactory.MaintenanceKey);
         return req;
     }
 

@@ -26,46 +26,46 @@ public sealed class GameDeckPresenter(ICardCatalog catalog)
         var lines = DeckContent.Read(deck)
             .SelectMany(line =>
             {
-                var canonical = CanonicalOf(line.Reference);
+                var parsed = CardReference.TryParse(line.Reference, out var r) ? r : null;
+                var canonical = CanonicalOf(line.Reference, parsed);
+                var uniqueRef = parsed is { IsUnique: true } ? parsed : null;
                 return DeckCanonicalizer.Materialize([line], deck.AltArtOverrides)
-                    .Select(print => (Canonical: canonical, Print: print));
+                    .Select(print => (
+                        Canonical: canonical,
+                        UniqueRef: uniqueRef,
+                        LookupRef: uniqueRef is not null ? canonical : print.Reference,
+                        Print: print));
             })
             .ToList();
 
         var (cards, upstreamFailed) = await catalog.LookupCardsAsync(
-            lines.SelectMany(l => new[] { QueryReference(l.Print.Reference), QueryReference(l.Canonical) }), ct);
-        var uniques = lines
-            .Select(l => l.Canonical)
-            .Where(r => IsUnique(r) && !cards.ContainsKey(QueryReference(r)))
-            .Distinct(StringComparer.Ordinal)
+            lines.SelectMany(l => l.LookupRef == l.Canonical ? [l.Canonical] : new[] { l.LookupRef, l.Canonical }), ct);
+
+        var missingUniques = lines
+            .Where(l => l.UniqueRef is not null && !cards.ContainsKey(l.Canonical))
+            .Select(l => l.UniqueRef!)
+            .DistinctBy(r => r.BoosterReference, StringComparer.Ordinal)
             .ToList();
-        if (uniques.Count > 0)
-        {
-            // Upstream failed: do not trigger a second lookup in ResolveAsync, fail closed (503) immediately.
-            if (upstreamFailed) return null;
-            // SearchApi answered 200 OK: a Unique that does not exist stays without contents (the deck is illegal); one that does must not.
-            var resolved = await catalog.ResolveAsync(uniques, ct);
-            if (uniques.Any(r => resolved[r].Known)) return null;
-        }
+        if (missingUniques.Count > 0 && (upstreamFailed || missingUniques.Any(catalog.IsKnownUnique)))
+            return null;
 
         var byType = new JsonObject();
-        JsonObject? hero = null;
+        (string Reference, string Canonical, CatalogCard? Card)? hero = null;
         var count = 0;
-        foreach (var (canonical, print) in lines)
+        foreach (var (canonical, uniqueRef, lookupRef, print) in lines)
         {
             // A print missing from the card data (some promos, non-booster Uniques): the card is its canonical one
-            var card = cards.GetValueOrDefault(QueryReference(print.Reference))
-                       ?? cards.GetValueOrDefault(QueryReference(canonical));
+            var card = cards.GetValueOrDefault(lookupRef) ?? cards.GetValueOrDefault(canonical);
             var type = card?.CardType?.Reference;
-            var json = Card(print.Reference, canonical, card, cardLocale);
+            var json = Card(print.Reference, canonical, uniqueRef is not null, card, cardLocale);
             var group = GroupOf(type);
-            if (group == "hero") hero ??= json;
+            if (group == "hero") hero ??= (print.Reference, canonical, card);
             else count += print.Quantity;
             if (byType[group] is not JsonObject lineGroup) byType[group] = lineGroup = new JsonObject { ["deckUserListCard"] = new JsonArray() };
             lineGroup["deckUserListCard"]!.AsArray().Add(new JsonObject { ["quantity"] = print.Quantity, ["card"] = json });
         }
 
-        var faction = deck.HeroFaction ?? hero?["mainFaction"]?["reference"]?.GetValue<string>();
+        var faction = deck.HeroFaction ?? hero?.Card?.Faction?.Code;
         var result = new JsonObject
         {
             ["id"] = deck.Id.ToString(),
@@ -76,26 +76,26 @@ public sealed class GameDeckPresenter(ICardCatalog catalog)
         var resume = new JsonObject { ["globalValidity"] = deck.Legal };
         foreach (var rule in deck.LegalityDetail ?? []) resume[rule.Rule] = rule.Ok;
         result["deckLegality"] = new JsonObject { ["resume"] = resume };
-        if (hero is not null)
+        if (hero is { } h)
         {
-            result["alterator"] = new JsonObject { ["reference"] = hero["reference"]!.GetValue<string>(), ["name"] = hero["name"]?.GetValue<string>() };
-            if (hero["playsAs"] is { } playsAs) result["alterator"]!["playsAs"] = playsAs.GetValue<string>();
+            var alterator = new JsonObject
+            {
+                ["reference"] = h.Reference,
+                ["name"] = h.Card is null ? null : CatalogCard.Localize(h.Card.Name, cardLocale),
+            };
+            if (h.Reference != h.Canonical) alterator["playsAs"] = h.Canonical;
+            result["alterator"] = alterator;
         }
         result["cardQuantity"] = count;
         result["deckCardsByType"] = byType;
         return result;
     }
 
-    private string CanonicalOf(string reference) =>
+    private string CanonicalOf(string reference, CardReference? parsed) =>
         catalog.CanonicalReference(reference)
-        ?? (CardReference.TryParse(reference, out var r) && r.IsUnique ? r.BoosterReference : reference);
+        ?? (parsed is { IsUnique: true } ? parsed.BoosterReference : reference);
 
-    private static string QueryReference(string reference) =>
-        CardReference.TryParse(reference, out var r) && r.IsUnique ? r.BoosterReference : reference;
-
-    private static bool IsUnique(string reference) => CardReference.TryParse(reference, out var r) && r.IsUnique;
-
-    private static JsonObject Card(string reference, string canonical, CatalogCard? card, string locale)
+    private static JsonObject Card(string reference, string canonical, bool unique, CatalogCard? card, string locale)
     {
         var json = new JsonObject
         {
@@ -107,7 +107,6 @@ public sealed class GameDeckPresenter(ICardCatalog catalog)
             ["mainFaction"] = new JsonObject { ["reference"] = card?.Faction?.Code },
         };
         if (reference != canonical) json["playsAs"] = canonical;
-        var unique = IsUnique(canonical);
         if (card is null) return json;
         // A Unique has every power, 0 when the card data leaves it out: the engines ask for them all
         int? none = unique ? 0 : null;

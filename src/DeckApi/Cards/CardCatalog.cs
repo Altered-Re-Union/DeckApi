@@ -36,18 +36,22 @@ public interface ICardCatalog
     string? CanonicalReference(string reference);
     IReadOnlyCollection<string> FamiliesMatchingName(TextFilter filter);
 
+    /// <summary>True when embedded <see cref="UniqueFactionRanges"/> confirms this Unique serial exists.</summary>
+    bool IsKnownUnique(CardReference reference);
+
     /// <summary>Validation view of each reference. Throws <see cref="CatalogUnavailableException"/>.</summary>
     Task<IReadOnlyDictionary<string, ResolvedCard>> ResolveAsync(IEnumerable<string> references, CancellationToken ct);
 
-    /// <summary>Full card data for display; uniques are fetched (and cached) from uniques-search-api. Never throws.</summary>
-    Task<IReadOnlyDictionary<string, CatalogCard>> GetCardsAsync(IEnumerable<string> references, CancellationToken ct);
-
     /// <summary>
-    /// Like <see cref="GetCardsAsync"/>, also reporting whether the <c>uniques-search-api</c> lookup failed
-    /// (so callers can distinguish a missing card from an upstream outage). Never throws except on caller cancellation.
+    /// Full card data for display; uniques are fetched (and cached) from uniques-search-api, also reporting whether
+    /// the upstream lookup failed (so callers can distinguish a missing card from an upstream outage). Never throws
+    /// except on caller cancellation.
     /// </summary>
-    async Task<CardLookupResult> LookupCardsAsync(IEnumerable<string> references, CancellationToken ct) =>
-        new(await GetCardsAsync(references, ct), false);
+    Task<CardLookupResult> LookupCardsAsync(IEnumerable<string> references, CancellationToken ct);
+
+    /// <summary>Full card data for display; uniques are fetched (and cached) from uniques-search-api. Never throws except on caller cancellation.</summary>
+    async Task<IReadOnlyDictionary<string, CatalogCard>> GetCardsAsync(IEnumerable<string> references, CancellationToken ct) =>
+        (await LookupCardsAsync(references, ct)).Cards;
 }
 
 /// <summary>
@@ -116,6 +120,8 @@ public sealed class CardCatalog(UniqueFactionRanges ranges, IServiceScopeFactory
     public FamilyInfo? GetFamily(string family) => _snapshot?.ByFamily.GetValueOrDefault(family);
 
     public CatalogCard? GetPrint(string reference) => _snapshot?.ByReference.GetValueOrDefault(reference);
+
+    public bool IsKnownUnique(CardReference reference) => ranges.FactionOf(reference) is not null;
 
     public string? CanonicalReference(string reference)
     {

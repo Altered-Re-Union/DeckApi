@@ -39,6 +39,7 @@ public class GameDeckPresenterTests
         public int Count => loaded ? _inner.Count : 0;
         public FamilyInfo? GetFamily(string family) => loaded ? _inner.GetFamily(family) : null;
         public CatalogCard? GetPrint(string reference) => loaded ? _inner.GetPrint(reference) : null;
+        public bool IsKnownUnique(CardReference reference) => known;
         public string? CanonicalReference(string reference) => loaded ? _inner.CanonicalReference(reference) : null;
         public IReadOnlyCollection<string> FamiliesMatchingName(TextFilter filter) => loaded ? _inner.FamiliesMatchingName(filter) : [];
 
@@ -49,12 +50,13 @@ public class GameDeckPresenterTests
             return Task.FromResult<IReadOnlyDictionary<string, ResolvedCard>>(references.Distinct().ToDictionary(r => r, _ => new ResolvedCard(null, known, false, null, null)));
         }
 
-        public Task<IReadOnlyDictionary<string, CatalogCard>> GetCardsAsync(IEnumerable<string> references, CancellationToken ct) =>
-            Task.FromResult<IReadOnlyDictionary<string, CatalogCard>>(references.Distinct()
-                .Select(r => r == unique?.Reference ? unique : (loaded ? _inner.GetPrint(r) : null)).OfType<CatalogCard>().ToDictionary(c => c.Reference));
-
-        public async Task<CardLookupResult> LookupCardsAsync(IEnumerable<string> references, CancellationToken ct) =>
-            new(await GetCardsAsync(references, ct), upstreamFailed);
+        public Task<CardLookupResult> LookupCardsAsync(IEnumerable<string> references, CancellationToken ct) =>
+            Task.FromResult(new CardLookupResult(
+                references.Distinct()
+                    .Select(r => r == unique?.Reference ? unique : (loaded ? _inner.GetPrint(r) : null))
+                    .OfType<CatalogCard>()
+                    .ToDictionary(c => c.Reference),
+                upstreamFailed));
     }
 
     private static Deck Deck(params DeckLine[] lines)

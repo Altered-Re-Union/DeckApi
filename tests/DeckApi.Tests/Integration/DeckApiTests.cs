@@ -5,27 +5,13 @@ using System.Text.Json.Nodes;
 using DeckApi.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using static DeckApi.Tests.Integration.IntegrationTestHelpers;
 
 namespace DeckApi.Tests.Integration;
 
 [Collection(IntegrationCollection.Name)]
 public sealed class DeckApiTests(DeckApiFactory factory)
 {
-    private static object DeckBody(string name, IEnumerable<DeckLine> lines, string format = "standard", bool isPublic = false, object? altArtOverrides = null) => new
-    {
-        name,
-        format,
-        isPublic,
-        deckCards = lines.Select(l => new { cardReference = l.Reference, quantity = l.Quantity }),
-        altArtOverrides,
-    };
-
-    private static async Task<JsonObject> Json(HttpResponseMessage response) =>
-        (JsonObject)(await JsonNode.ParseAsync(await response.Content.ReadAsStreamAsync()))!;
-
-    private static async Task<JsonArray> JsonArr(HttpResponseMessage response) =>
-        (JsonArray)(await JsonNode.ParseAsync(await response.Content.ReadAsStreamAsync()))!;
-
     [Fact]
     public async Task Create_returns_old_shape_plus_errors_and_writes_through_to_old_api()
     {

@@ -1,68 +1,19 @@
 using System.Net;
-using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
-using System.Text.Json.Nodes;
-using DeckApi.Auth;
 using DeckApi.Cards;
 using DeckApi.Data;
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
-using Testcontainers.PostgreSql;
+using static DeckApi.Tests.Integration.IntegrationTestHelpers;
 
 namespace DeckApi.Tests.Integration;
 
-public sealed class GameDeckUnavailableFactory : WebApplicationFactory<Program>, IAsyncLifetime
+public sealed class GameDeckUnavailableFactory : SearchBackedDeckApiFactory
 {
-    public const string MaintenanceKey = "integration-maintenance-key";
-    public PostgreSqlContainer Postgres { get; } = new PostgreSqlBuilder("postgres:17-alpine").Build();
-    public FakeUniquesSearch Search { get; } = new();
-
-    public async Task InitializeAsync()
-    {
-        await Postgres.StartAsync();
-        // Start SearchApi down so the card catalog stays unloaded until the test explicitly reloads it.
-        Search.FailWith(StatusCodes.Status503ServiceUnavailable);
-        await Search.StartAsync();
-        _ = Services;
-    }
-
-    protected override void ConfigureWebHost(IWebHostBuilder builder)
-    {
-        builder.UseEnvironment("Testing");
-        builder.UseSetting("ConnectionStrings:decks", Postgres.GetConnectionString());
-        builder.UseSetting("Database:MigrateOnStartup", "true");
-        builder.UseSetting("Keycloak:BaseUrl", "");
-        builder.UseSetting("Auth:DevSigningKey", DeckApiFactory.DevKey);
-        builder.UseSetting("UniquesSearch:BaseUrl", Search.BaseUrl);
-        builder.UseSetting("UniquesSearch:TimeoutSeconds", "5");
-        builder.UseSetting("Cards:RefreshMinutes", "60");
-        builder.UseSetting("Deckfmt:ManifestUrl", "");
-        builder.UseSetting("Legacy:BaseUrl", "");
-        builder.UseSetting("GameApi:BaseUrl", "");
-        builder.UseSetting("Formats:ManifestUrl", "");
-        builder.UseSetting("Formats:ConfigUrl", "");
-        builder.UseSetting("ApiKeys:Maintenance", MaintenanceKey);
-        builder.UseSetting("ApiKeys:Bga", DeckApiFactory.BgaKey);
-        builder.UseSetting("ApiKeys:Lobby", DeckApiFactory.LobbyKey);
-    }
-
-    public HttpClient ClientFor(string sub)
-    {
-        var client = CreateClient();
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
-            "Bearer", AuthSetup.CreateDevToken(DeckApiFactory.DevKey, sub, sub, scope: "openid read-decks write-deck"));
-        return client;
-    }
-
-    async Task IAsyncLifetime.DisposeAsync()
-    {
-        await base.DisposeAsync();
-        await Search.DisposeAsync();
-        await Postgres.DisposeAsync();
-    }
+    // Start SearchApi down so the card catalog stays unloaded until the test explicitly reloads it.
+    protected override void ConfigureSearch(FakeUniquesSearch search) =>
+        search.FailWith(StatusCodes.Status503ServiceUnavailable);
 }
 
 /// <summary>Verifies HTTP 503 contract on <c>GET /api/decks/{id}/game</c> for unloaded catalogs and SearchApi outages.</summary>
@@ -80,17 +31,6 @@ public sealed class GameDeckUnavailableTests(GameDeckUnavailableFactory factory)
         }
         """, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
 
-    private static object DeckBody(string name, IEnumerable<DeckLine> lines) => new
-    {
-        name,
-        format = "frontier",
-        isPublic = true,
-        deckCards = lines.Select(l => new { cardReference = l.Reference, quantity = l.Quantity }),
-    };
-
-    private static async Task<JsonObject> Json(HttpResponseMessage response) =>
-        (JsonObject)(await JsonNode.ParseAsync(await response.Content.ReadAsStreamAsync()))!;
-
     [Fact]
     public async Task Game_endpoint_returns_503_when_catalog_unloaded_and_when_search_api_fails_on_uniques()
     {
@@ -99,12 +39,12 @@ public sealed class GameDeckUnavailableTests(GameDeckUnavailableFactory factory)
         var catalog = factory.Services.GetRequiredService<ICardCatalog>();
         Assert.False(catalog.IsLoaded);
 
-        var nonUniqueDeck = await Json(await owner.PostAsJsonAsync("/api/decks", DeckBody("No Uniques", TestCards.StandardAxDeck())));
+        var nonUniqueDeck = await Json(await owner.PostAsJsonAsync("/api/decks", DeckBody("No Uniques", TestCards.StandardAxDeck(), format: "frontier", isPublic: true)));
         var nonUniqueId = nonUniqueDeck["id"]!.GetValue<string>();
 
         var coreUniqueLines = TestCards.StandardAxDeck();
         coreUniqueLines.Add(new DeckLine("ALT_CORE_B_AX_04_U_1", 1));
-        var coreUniqueDeck = await Json(await owner.PostAsJsonAsync("/api/decks", DeckBody("Core Unique", coreUniqueLines)));
+        var coreUniqueDeck = await Json(await owner.PostAsJsonAsync("/api/decks", DeckBody("Core Unique", coreUniqueLines, format: "frontier", isPublic: true)));
         var coreUniqueId = coreUniqueDeck["id"]!.GetValue<string>();
 
         // 1. Unloaded catalog -> 503 for BOTH non-Unique and Unique decks (never 500 or corrupt 200).
@@ -114,7 +54,7 @@ public sealed class GameDeckUnavailableTests(GameDeckUnavailableFactory factory)
         // 2. Load catalog via reload endpoint -> non-Unique and known CORE Unique decks now return 200.
         factory.Search.SetData(TestCards.Catalog(), [CoreUnique]);
         var reload = new HttpRequestMessage(HttpMethod.Post, "/api/admin/cards/reload");
-        reload.Headers.Add("X-Api-Key", GameDeckUnavailableFactory.MaintenanceKey);
+        reload.Headers.Add("X-Api-Key", DeckApiFactory.MaintenanceKey);
         Assert.Equal(HttpStatusCode.OK, (await anonymous.SendAsync(reload)).StatusCode);
         Assert.True(catalog.IsLoaded);
 
@@ -131,7 +71,7 @@ public sealed class GameDeckUnavailableTests(GameDeckUnavailableFactory factory)
         // 3. FUGUE Unique (set outside embedded UniqueFactionRanges) while SearchApi is down -> 503 with ONE SearchApi call.
         var fugueLines = TestCards.StandardAxDeck();
         fugueLines.Add(new DeckLine("ALT_FUGUE_B_AX_04_U_1", 1));
-        var fugueDeck = await Json(await owner.PostAsJsonAsync("/api/decks", DeckBody("Fugue Unique", fugueLines)));
+        var fugueDeck = await Json(await owner.PostAsJsonAsync("/api/decks", DeckBody("Fugue Unique", fugueLines, format: "frontier", isPublic: true)));
         var fugueId = fugueDeck["id"]!.GetValue<string>();
 
         factory.Search.FailWith(StatusCodes.Status503ServiceUnavailable);
@@ -140,20 +80,22 @@ public sealed class GameDeckUnavailableTests(GameDeckUnavailableFactory factory)
         Assert.Equal(HttpStatusCode.ServiceUnavailable, fugueResp.StatusCode);
         Assert.Equal(lookupsBefore + 1, factory.Search.ReferenceLookupCount);
 
-        // 4. CORE Unique missing from SearchApi during outage -> 503 too.
+        // 4. CORE Unique missing from SearchApi during outage -> 503 with ONE SearchApi call.
         var uncachedCoreLines = TestCards.StandardAxDeck();
         uncachedCoreLines.Add(new DeckLine("ALT_CORE_B_AX_04_U_2", 1));
-        var uncachedCoreDeck = await Json(await owner.PostAsJsonAsync("/api/decks", DeckBody("Uncached Core Unique", uncachedCoreLines)));
+        var uncachedCoreDeck = await Json(await owner.PostAsJsonAsync("/api/decks", DeckBody("Uncached Core Unique", uncachedCoreLines, format: "frontier", isPublic: true)));
         var uncachedCoreId = uncachedCoreDeck["id"]!.GetValue<string>();
 
         var lookupsBeforeCore = factory.Search.ReferenceLookupCount;
         Assert.Equal(HttpStatusCode.ServiceUnavailable, (await anonymous.GetAsync($"/api/decks/{uncachedCoreId}/game")).StatusCode);
         Assert.Equal(lookupsBeforeCore + 1, factory.Search.ReferenceLookupCount);
 
-        // 5. SearchApi returns 200 OK without the FUGUE Unique -> nonexistent Unique returns 200 without elements.
+        // 5. SearchApi returns 200 OK without the FUGUE Unique -> nonexistent Unique returns 200 without elements in ONE call.
         factory.Search.SetData(TestCards.Catalog(), [CoreUnique]);
+        var lookupsBeforeMissingFugue = factory.Search.ReferenceLookupCount;
         var missingFugueResp = await anonymous.GetAsync($"/api/decks/{fugueId}/game");
         Assert.Equal(HttpStatusCode.OK, missingFugueResp.StatusCode);
+        Assert.Equal(lookupsBeforeMissingFugue + 1, factory.Search.ReferenceLookupCount);
         var missingFugueJson = await Json(missingFugueResp);
         var fugueCard = missingFugueJson["deckCardsByType"]!["character"]!["deckUserListCard"]!.AsArray()
             .Select(l => l!["card"]!.AsObject())

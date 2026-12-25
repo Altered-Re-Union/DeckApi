@@ -1,5 +1,3 @@
-using System.Net.Http.Headers;
-using DeckApi.Auth;
 using DeckApi.Cards;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -57,12 +55,8 @@ public sealed class DeckApiFactory : WebApplicationFactory<Program>, IAsyncLifet
         builder.UseSetting("Formats:ConfigUrl", FormatsBucket.FileUrl("deck-formats.json"));
     }
 
-    public HttpClient ClientFor(string sub, string? pseudo = null, string scope = "openid read-decks write-deck")
-    {
-        var client = CreateClient();
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", AuthSetup.CreateDevToken(DevKey, sub, pseudo ?? sub, scope: scope));
-        return client;
-    }
+    public HttpClient ClientFor(string sub, string? pseudo = null, string scope = "openid read-decks write-deck") =>
+        IntegrationTestHelpers.WithDevBearer(CreateClient(), sub, pseudo, scope);
 
     public static string BearerOf(HttpClient client) => "Bearer " + client.DefaultRequestHeaders.Authorization!.Parameter;
 

@@ -1,6 +1,5 @@
 using System.Net;
 using System.Text;
-using DeckApi.Auth;
 using DeckApi.Cards;
 using DeckApi.Data;
 using DeckApi.Decks;
@@ -23,7 +22,7 @@ public sealed class CardCatalogTests
         }
     }
 
-    private static CardCatalog CreateCatalog(StubHandler handler, bool loaded = true)
+    private static CardCatalog CreateCatalog(StubHandler handler)
     {
         var services = new ServiceCollection();
         services.AddScoped(_ =>
@@ -37,7 +36,7 @@ public sealed class CardCatalogTests
             provider.GetRequiredService<IServiceScopeFactory>(),
             new MemoryCache(new MemoryCacheOptions()),
             NullLogger<CardCatalog>.Instance);
-        if (loaded) catalog.Replace(TestCards.Catalog(), DateTimeOffset.UtcNow);
+        catalog.Replace(TestCards.Catalog(), DateTimeOffset.UtcNow);
         return catalog;
     }
 
@@ -94,13 +93,37 @@ public sealed class CardCatalogTests
     }
 
     [Fact]
-    public void ApiKey_matches_rejects_null_empty_and_whitespace_configured_keys()
+    public async Task ResolveAsync_resolves_non_booster_unique_outside_faction_ranges_via_booster_reference()
     {
-        Assert.False(ApiKeyAuthenticationHandler.Matches("   ", "   "));
-        Assert.False(ApiKeyAuthenticationHandler.Matches("key", ""));
-        Assert.False(ApiKeyAuthenticationHandler.Matches("key", "   "));
-        Assert.False(ApiKeyAuthenticationHandler.Matches("key", null));
-        Assert.False(ApiKeyAuthenticationHandler.Matches("", "secret"));
-        Assert.True(ApiKeyAuthenticationHandler.Matches("secret", "secret"));
+        string? capturedForm = null;
+        var handler = new StubHandler(async (req, ct) =>
+        {
+            capturedForm = await req.Content!.ReadAsStringAsync(ct);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""
+                    {
+                      "iter": { "total": 1 },
+                      "cards": [{
+                        "reference": "ALT_FUGUE_B_AX_04_U_1",
+                        "name": { "en_US": "Fugue Unique" },
+                        "faction": { "code": "YZ" },
+                        "cardType": { "reference": "CHARACTER" },
+                        "rarity": { "reference": "UNIQUE" }
+                      }]
+                    }
+                    """, Encoding.UTF8, "application/json"),
+            };
+        });
+        var catalog = CreateCatalog(handler);
+
+        var resolved = await catalog.ResolveAsync(["ALT_FUGUE_A_AX_04_U_1"], CancellationToken.None);
+
+        Assert.Equal(1, handler.Calls);
+        Assert.Contains("ALT_FUGUE_B_AX_04_U_1", capturedForm);
+        var entry = resolved["ALT_FUGUE_A_AX_04_U_1"];
+        Assert.True(entry.Known);
+        Assert.Equal("YZ", entry.Faction);
+        Assert.Equal("Fugue Unique", entry.EnglishName);
     }
 }

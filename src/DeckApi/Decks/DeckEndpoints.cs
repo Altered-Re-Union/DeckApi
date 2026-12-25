@@ -167,7 +167,7 @@ public static class DeckEndpoints
 
         var result = await service.CreateAsync(user, request, Caller(http, user), ct);
         if (result.Deck is null) return Problems.Validation(result.Violations);
-        return Results.Json(presenter.Render(result.Deck, http.Request.Query["locale"].FirstOrDefault()), statusCode: 201);
+        return Results.Json(presenter.Render(result.Deck, Single(http.Request.Query["locale"])), statusCode: 201);
     }
 
     private static async Task<IResult> Update(Guid id, HttpContext http, DeckDbContext db, DeckService service, DeckPresenter presenter, IFormatCatalog formats, CancellationToken ct)
@@ -184,7 +184,7 @@ public static class DeckEndpoints
 
         var result = await service.UpdateAsync(deck, request, Caller(http, user), ct);
         if (result.Deck is null) return Problems.Validation(result.Violations);
-        return Results.Json(presenter.Render(result.Deck, http.Request.Query["locale"].FirstOrDefault()));
+        return Results.Json(presenter.Render(result.Deck, Single(http.Request.Query["locale"])));
     }
 
     private static async Task<IResult> Delete(Guid id, HttpContext http, DeckDbContext db, DeckService service, CancellationToken ct)
