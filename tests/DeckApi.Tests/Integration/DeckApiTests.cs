@@ -5,27 +5,13 @@ using System.Text.Json.Nodes;
 using DeckApi.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using static DeckApi.Tests.Integration.IntegrationTestHelpers;
 
 namespace DeckApi.Tests.Integration;
 
 [Collection(IntegrationCollection.Name)]
 public sealed class DeckApiTests(DeckApiFactory factory)
 {
-    private static object DeckBody(string name, IEnumerable<DeckLine> lines, string format = "standard", bool isPublic = false, object? altArtOverrides = null) => new
-    {
-        name,
-        format,
-        isPublic,
-        deckCards = lines.Select(l => new { cardReference = l.Reference, quantity = l.Quantity }),
-        altArtOverrides,
-    };
-
-    private static async Task<JsonObject> Json(HttpResponseMessage response) =>
-        (JsonObject)(await JsonNode.ParseAsync(await response.Content.ReadAsStreamAsync()))!;
-
-    private static async Task<JsonArray> JsonArr(HttpResponseMessage response) =>
-        (JsonArray)(await JsonNode.ParseAsync(await response.Content.ReadAsStreamAsync()))!;
-
     [Fact]
     public async Task Create_returns_old_shape_plus_errors_and_writes_through_to_old_api()
     {
@@ -126,6 +112,95 @@ public sealed class DeckApiTests(DeckApiFactory factory)
         var bga = new HttpRequestMessage(HttpMethod.Get, $"/api/decks/{priv["id"]}");
         bga.Headers.Add("X-Api-Key", DeckApiFactory.BgaKey);
         Assert.Equal(HttpStatusCode.OK, (await anonymous.SendAsync(bga)).StatusCode);
+    }
+
+    [Fact]
+    public async Task A_deck_for_the_game_is_read_by_whoever_may_read_the_deck_and_by_the_lobby()
+    {
+        var owner = factory.ClientFor("user-game", "GamePlayer");
+        var anonymous = factory.CreateClient();
+        var body = DeckBody("For the game", TestCards.StandardAxDeck(), isPublic: true);
+        var pub = $"/api/decks/{(await Json(await owner.PostAsJsonAsync("/api/decks", body)))["id"]}";
+        var priv = $"/api/decks/{(await Json(await owner.PostAsJsonAsync("/api/decks", DeckBody("Private", TestCards.StandardAxDeck()))))["id"]}";
+
+        var deck = await Json(await anonymous.GetAsync($"{pub}/game"));
+        Assert.Equal("For the game", deck["name"]!.GetValue<string>());
+        Assert.Equal("standard", deck["format"]!.GetValue<string>());
+        Assert.Equal(39, deck["cardQuantity"]!.GetValue<int>());
+        Assert.True(deck["deckLegality"]!["resume"]!["globalValidity"]!.GetValue<bool>());
+        Assert.Equal(13, deck["deckCardsByType"]!["character"]!["deckUserListCard"]!.AsArray().Count);
+
+        // Playing a deck is not viewing it
+        Assert.Equal(1, (await Json(await anonymous.GetAsync(pub)))["viewCount"]!.GetValue<int>());
+
+        Assert.Equal(HttpStatusCode.OK, (await owner.GetAsync($"{priv}/game")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync($"{priv}/game")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await factory.ClientFor("user-game-other").GetAsync($"{priv}/game")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await anonymous.GetAsync($"/api/decks/{Guid.NewGuid()}/game")).StatusCode);
+
+        // Least privilege: ApiKeys:Lobby unlocks /game ONLY, not GET /api/decks/{id}; ApiKeys:Bga unlocks GET /api/decks/{id} ONLY, not /game.
+        foreach (var (path, key, expected) in new[]
+        {
+            ($"{priv}/game", DeckApiFactory.LobbyKey, HttpStatusCode.OK),
+            ($"{priv}/game", DeckApiFactory.BgaKey, HttpStatusCode.Unauthorized),
+            ($"{priv}/game", "another key", HttpStatusCode.Unauthorized),
+            (priv, DeckApiFactory.BgaKey, HttpStatusCode.OK),
+            (priv, DeckApiFactory.LobbyKey, HttpStatusCode.Unauthorized),
+        })
+        {
+            var request = new HttpRequestMessage(HttpMethod.Get, path);
+            request.Headers.Add("X-Api-Key", key);
+            Assert.Equal(expected, (await anonymous.SendAsync(request)).StatusCode);
+        }
+
+        // ?locale= on /game localizes card and hero names (default is French).
+        Assert.Equal("Hero AX (fr)", deck["alterator"]!["name"]!.GetValue<string>());
+        var deckEn = await Json(await anonymous.GetAsync($"{pub}/game?locale=en"));
+        Assert.Equal("Hero AX", deckEn["alterator"]!["name"]!.GetValue<string>());
+
+        // Alt-art / promo hero emits alterator.playsAs.
+        var altHeroLines = TestCards.StandardAxDeck();
+        altHeroLines[0] = new DeckLine("ALT_CORE_P_AX_01_C", 1);
+        var altHeroId = (await Json(await owner.PostAsJsonAsync("/api/decks", DeckBody("Promo hero", altHeroLines, isPublic: true))))["id"]!.GetValue<string>();
+        var altHeroGame = await Json(await anonymous.GetAsync($"/api/decks/{altHeroId}/game"));
+        Assert.Equal("ALT_CORE_P_AX_01_C", altHeroGame["alterator"]!["reference"]!.GetValue<string>());
+        Assert.Equal(TestCards.AxHero, altHeroGame["alterator"]!["playsAs"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Scopeless_jwt_does_not_trigger_legacy_sync_or_pending_revalidation()
+    {
+        var owner = factory.ClientFor("user-scopeless-read");
+        var created = await Json(await owner.PostAsJsonAsync("/api/decks", DeckBody("Pending scopeless", TestCards.StandardAxDeck())));
+        var pendingId = Guid.Parse(created["id"]!.GetValue<string>());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DeckDbContext>();
+            await db.Decks.Where(d => d.Id == pendingId)
+                .ExecuteUpdateAsync(s => s.SetProperty(d => d.Legal, false).SetProperty(d => d.ValidatedAt, (DateTimeOffset?)null));
+        }
+
+        var scopeless = factory.ClientFor("user-scopeless-read", scope: "openid");
+        var legacyOnly = factory.Legacy.Seed(DeckApiFactory.BearerOf(scopeless), "Legacy only",
+            TestCards.StandardAxDeck().Select(l => (l.Reference, l.Quantity)).ToArray());
+
+        int callsBefore;
+        lock (factory.Legacy.Calls) callsBefore = factory.Legacy.Calls.Count;
+
+        Assert.Equal(HttpStatusCode.NotFound, (await scopeless.GetAsync($"/api/decks/{legacyOnly.Id}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await scopeless.GetAsync($"/api/decks/{legacyOnly.Id}/game")).StatusCode);
+
+        lock (factory.Legacy.Calls) Assert.Equal(callsBefore, factory.Legacy.Calls.Count);
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await scopeless.GetAsync($"/api/decks/{pendingId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await scopeless.GetAsync($"/api/decks/{pendingId}/game")).StatusCode);
+
+        using (var scope = factory.Services.CreateScope())
+        {
+            var stored = await scope.ServiceProvider.GetRequiredService<DeckDbContext>().Decks.AsNoTracking().SingleAsync(d => d.Id == pendingId);
+            Assert.Null(stored.ValidatedAt);
+            Assert.False(stored.Legal);
+        }
     }
 
     [Fact]

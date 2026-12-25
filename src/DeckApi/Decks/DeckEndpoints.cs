@@ -22,6 +22,7 @@ public static class DeckEndpoints
         decks.MapGet("", ListMine).RequireAuthorization(AuthPolicies.ReadDecks);
         decks.MapPost("", Create).RequireAuthorization(AuthPolicies.WriteDecks);
         decks.MapGet("/{id:guid}", Get); // public decks stay anonymous; private ones need read-decks (checked inside)
+        decks.MapGet("/{id:guid}/game", GetForGame); // same access as above
         decks.MapPatch("/{id:guid}", Update).RequireAuthorization(AuthPolicies.WriteDecks);
         decks.MapPut("/{id:guid}", Update).RequireAuthorization(AuthPolicies.WriteDecks);
         decks.MapDelete("/{id:guid}", Delete).RequireAuthorization(AuthPolicies.WriteDecks);
@@ -82,47 +83,78 @@ public static class DeckEndpoints
     /// </summary>
     private static async Task<IResult> Get(Guid id, HttpContext http, DeckDbContext db, DeckService service, LegacySyncService sync, DeckPresenter presenter, IConfiguration config, CancellationToken ct)
     {
-        var caller = http.CurrentUser();
-        var token = http.BearerToken();
+        var (deck, isService, refused) = await ReadAsync(id, http, db, service, sync, config, "ApiKeys:Bga", includeDetails: true, ct);
+        if (deck is null) return refused!;
 
-        // The owner's own deck still pending validation (sealed deck imported from the old API): validated now, with their bearer.
-        if (caller is not null && token is not null)
-            await service.RevalidatePendingAsync(caller, Caller(http, caller), ct, deckId: id);
-
-        var deck = await FindAsync(db, id, ct);
-        if (deck is null && caller is not null && token is not null && sync.Enabled)
-        {
-            // Only the caller's own old-API listing is pulled: someone else's deck can never be imported this way.
-            await sync.SyncUserAsync(caller, token, Caller(http, caller), ct);
-            deck = await FindAsync(db, id, ct);
-        }
-        if (deck is null) return Problems.NotFound();
-
-        // altered-bga-api reads any deck by id, like the old public GET /api/bga/decks/{id} (BGA only knows the id).
-        var isService = ApiKeyAuthenticationHandler.Matches(http.Request.Headers[ApiKeyAuthenticationHandler.HeaderName], config["ApiKeys:Bga"]);
-        if (isService)
-        {
-            // No view counted, owner visibility not enforced.
-        }
-        else if (deck.IsPublic)
+        // No view counted for a service.
+        if (deck.IsPublic && !isService)
         {
             await db.Decks.Where(d => d.Id == deck.Id).ExecuteUpdateAsync(s => s.SetProperty(d => d.ViewCount, d => d.ViewCount + 1), ct);
             deck.ViewCount++;
         }
-        else
-        {
-            var user = http.CurrentUser();
-            if (user is null) return Problems.Unauthorized();
-            if (user.Id != deck.UserId || !DeckClaims.CanRead(http.User, config)) return Problems.Forbidden();
-        }
 
-        var json = await presenter.RenderDetailAsync(deck, http.Request.Query["locale"].FirstOrDefault(), includeOwner: deck.IsPublic, ct);
+        var json = await presenter.RenderDetailAsync(deck, Single(http.Request.Query["locale"]), includeOwner: deck.IsPublic, ct);
         return Results.Json(json);
     }
 
-    private static Task<Deck?> FindAsync(DeckDbContext db, Guid id, CancellationToken ct) =>
-        db.Decks.Include(d => d.User).Include(d => d.TournamentResults).AsNoTracking()
-            .FirstOrDefaultAsync(d => d.Id == id || d.LegacyId == id, ct);
+    /// <summary>
+    /// GET /api/decks/{id}/game — the deck as Altered Arena's game engines read it (<see cref="GameDeckPresenter"/>), to whoever
+    /// may read the deck: the app for its player, the lobby (<c>ApiKeys:Lobby</c>) for any deck a player brings. Playing a deck is
+    /// not viewing its page: no view counted. 503 when the card catalog is not loaded or the contents of its Uniques cannot be
+    /// read: a deck without them cannot be played, and the app would keep it.
+    /// </summary>
+    private static async Task<IResult> GetForGame(Guid id, HttpContext http, DeckDbContext db, DeckService service, LegacySyncService sync, GameDeckPresenter presenter, IConfiguration config, CancellationToken ct)
+    {
+        var (deck, _, refused) = await ReadAsync(id, http, db, service, sync, config, "ApiKeys:Lobby", includeDetails: false, ct);
+        if (deck is null) return refused!;
+        return await presenter.RenderAsync(deck, Single(http.Request.Query["locale"]), ct) is { } json
+            ? Results.Json(json)
+            : Problems.Unavailable("The card data of this deck cannot be read right now.");
+    }
+
+    /// <summary>A deck the caller may read (public, their own, or any for a service with its key), or why not.</summary>
+    private static async Task<(Deck? Deck, bool IsService, IResult? Refused)> ReadAsync(
+        Guid id, HttpContext http, DeckDbContext db, DeckService service, LegacySyncService sync, IConfiguration config,
+        string serviceKeyConfigName, bool includeDetails, CancellationToken ct)
+    {
+        // altered-bga-api (GET /api/decks/{id}) and Altered Arena's lobby (GET /api/decks/{id}/game) read any deck by id,
+        // like the old public GET /api/bga/decks/{id} (BGA only knows the id). Owner visibility is not enforced for them.
+        var key = http.Request.Headers[ApiKeyAuthenticationHandler.HeaderName];
+        var isService = ApiKeyAuthenticationHandler.Matches(key, config[serviceKeyConfigName]);
+
+        var caller = http.CurrentUser();
+        var token = http.BearerToken();
+        var canReadWithToken = caller is not null && token is not null && (isService || DeckClaims.CanRead(http.User, config));
+
+        // The owner's own deck still pending validation (sealed deck imported from the old API): validated now, with their bearer.
+        if (canReadWithToken)
+            await service.RevalidatePendingAsync(caller!, Caller(http, caller!), ct, deckId: id);
+
+        var deck = await FindAsync(db, id, includeDetails, ct);
+        if (deck is null && canReadWithToken && sync.Enabled)
+        {
+            // Only the caller's own old-API listing is pulled: someone else's deck can never be imported this way.
+            await sync.SyncUserAsync(caller!, token!, Caller(http, caller!), ct);
+            deck = await FindAsync(db, id, includeDetails, ct);
+        }
+        if (deck is null) return (null, false, Problems.NotFound());
+
+        if (isService) return (deck, true, null);
+        if (!deck.IsPublic)
+        {
+            if (caller is null) return (null, false, Problems.Unauthorized());
+            if (caller.Id != deck.UserId || !DeckClaims.CanRead(http.User, config)) return (null, false, Problems.Forbidden());
+        }
+        return (deck, false, null);
+    }
+
+    private static Task<Deck?> FindAsync(DeckDbContext db, Guid id, bool includeDetails, CancellationToken ct)
+    {
+        IQueryable<Deck> query = db.Decks;
+        if (includeDetails)
+            query = query.Include(d => d.User).Include(d => d.TournamentResults);
+        return query.AsNoTracking().FirstOrDefaultAsync(d => d.Id == id || d.LegacyId == id, ct);
+    }
 
     private static async Task<IResult> Create(HttpContext http, DeckService service, DeckPresenter presenter, IFormatCatalog formats, CancellationToken ct)
     {
@@ -135,7 +167,7 @@ public static class DeckEndpoints
 
         var result = await service.CreateAsync(user, request, Caller(http, user), ct);
         if (result.Deck is null) return Problems.Validation(result.Violations);
-        return Results.Json(presenter.Render(result.Deck, http.Request.Query["locale"].FirstOrDefault()), statusCode: 201);
+        return Results.Json(presenter.Render(result.Deck, Single(http.Request.Query["locale"])), statusCode: 201);
     }
 
     private static async Task<IResult> Update(Guid id, HttpContext http, DeckDbContext db, DeckService service, DeckPresenter presenter, IFormatCatalog formats, CancellationToken ct)
@@ -152,7 +184,7 @@ public static class DeckEndpoints
 
         var result = await service.UpdateAsync(deck, request, Caller(http, user), ct);
         if (result.Deck is null) return Problems.Validation(result.Violations);
-        return Results.Json(presenter.Render(result.Deck, http.Request.Query["locale"].FirstOrDefault()));
+        return Results.Json(presenter.Render(result.Deck, Single(http.Request.Query["locale"])));
     }
 
     private static async Task<IResult> Delete(Guid id, HttpContext http, DeckDbContext db, DeckService service, CancellationToken ct)
