@@ -26,6 +26,7 @@ public static class TestCards
             }
         }
         cards.Add(Card("ALT_CORE_B_NE_01_C", "NE", "TOKEN_MANA", "Mana Orb"));
+        cards.Add(Card("ALT_CORE_A_BR_31_C", "BR", "TOKEN", "Token BR 31"));
         cards.Add(Card("ALT_FUGUE_B_AX_140_C", "AX", "CHARACTER", "Future card"));
         cards.Add(Card("ALT_FUGUE_B_AX_05_C", "AX", "CHARACTER", "Card AX 5")); // FUGUE reprint of a CORE card
         cards.Add(Card("ALT_CORE_A_AX_04_C", "AX", "CHARACTER", "Card AX 4"));

@@ -56,4 +56,40 @@ public class DeckCanonicalizerTests
         // A canonical line in the list alone is not a pin.
         Assert.Null(DeckCanonicalizer.Canonicalize([new("ALT_CORE_B_AX_04_C", 3)], null, null, Catalog).Overrides);
     }
+
+    [Fact]
+    public void AltArtOverridesRules_validates_existence_quantities_and_deck_membership()
+    {
+        List<DeckLine> lines = [new("ALT_CORE_B_AX_04_C", 3), new("ALT_CORE_B_AX_04_U_1", 1)];
+
+        // Valid existing print & token.
+        var ok = new AltArtOverrides
+        {
+            Cards = { ["ALT_CORE_B_AX_04_C"] = [new("ALT_CORE_A_AX_04_C", 2), new("ALT_ALIZE_B_AX_04_C", 1)] },
+            Tokens = [new("ALT_CORE_A_BR_31_C", 1)],
+        };
+        Assert.Empty(AltArtOverridesRules.Validate(ok, lines, Catalog));
+
+        // Nonexistent print of same family & rarity.
+        var fakePrint = new AltArtOverrides { Cards = { ["ALT_CORE_B_AX_04_C"] = [new("ALT_FAKE99_A_AX_04_C", 1)] } };
+        var fakeErr = Assert.Single(AltArtOverridesRules.Validate(fakePrint, lines, Catalog));
+        Assert.Contains("does not exist", fakeErr.Message);
+
+        // Two keys canonicalizing to the same card whose combined overrides exceed deck quantity (2 + 2 > 3).
+        var splitOver = new AltArtOverrides
+        {
+            Cards =
+            {
+                ["ALT_CORE_B_AX_04_C"] = [new("ALT_CORE_A_AX_04_C", 2)],
+                ["ALT_ALIZE_B_AX_04_C"] = [new("ALT_ALIZE_B_AX_04_C", 2)],
+            },
+        };
+        var splitErr = Assert.Single(AltArtOverridesRules.Validate(splitOver, lines, Catalog));
+        Assert.Contains("Overrides cover 4 copies but the deck has 3.", splitErr.Message);
+
+        // Different unique serial of the same family is refused.
+        var diffUnique = new AltArtOverrides { Cards = { ["ALT_CORE_B_AX_04_U_1"] = [new("ALT_CORE_B_AX_04_U_2", 1)] } };
+        var uniqErr = Assert.Single(AltArtOverridesRules.Validate(diffUnique, lines, Catalog));
+        Assert.Contains("same unique required", uniqErr.Message);
+    }
 }

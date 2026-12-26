@@ -290,6 +290,44 @@ public sealed class DeckApiTests(DeckApiFactory factory)
         var refused = await client.PatchAsync($"/api/decks/{deck["id"]}", JsonContent.Create(new { altArtOverrides = bad }));
         Assert.Equal(HttpStatusCode.UnprocessableEntity, refused.StatusCode);
 
+        // Nonexistent print of the same family and rarity is refused on both POST and PATCH (never leaks into /game).
+        var fakePrint = new { cards = new Dictionary<string, object[]> { ["ALT_CORE_B_AX_07_C"] = [new { reference = "ALT_FAKE99_A_AX_07_C", quantity = 1 }] } };
+        var fakeOnCreate = await client.PostAsJsonAsync("/api/decks", DeckBody("Fake Print", lines, altArtOverrides: fakePrint));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, fakeOnCreate.StatusCode);
+        Assert.Contains("does not exist", await fakeOnCreate.Content.ReadAsStringAsync());
+
+        var fakeOnPatch = await client.PatchAsync($"/api/decks/{deck["id"]}", JsonContent.Create(new { altArtOverrides = fakePrint }));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, fakeOnPatch.StatusCode);
+
+        // Nonexistent token print is refused.
+        var fakeToken = new { tokens = new[] { new { reference = "ALT_FAKE99_A_BR_31_C", quantity = 1 } } };
+        var fakeTokenResp = await client.PostAsJsonAsync("/api/decks", DeckBody("Fake Token", lines, altArtOverrides: fakeToken));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, fakeTokenResp.StatusCode);
+
+        // Over-quantity (> deckQty) is refused BEFORE Canonicalize clamps it (both POST and PATCH).
+        var overQty = new { cards = new Dictionary<string, object[]> { ["ALT_CORE_B_AX_04_C"] = [new { reference = "ALT_CORE_A_AX_04_C", quantity = 5 }] } };
+        var overQtyCreate = await client.PostAsJsonAsync("/api/decks", DeckBody("Over Qty", lines, altArtOverrides: overQty));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, overQtyCreate.StatusCode);
+        Assert.Contains("Overrides cover 5 copies but the deck has 3.", await overQtyCreate.Content.ReadAsStringAsync());
+
+        var overQtyPatch = await client.PatchAsync($"/api/decks/{deck["id"]}", JsonContent.Create(new { altArtOverrides = overQty }));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, overQtyPatch.StatusCode);
+
+        // Card not in deck is refused BEFORE Canonicalize drops it (both POST and PATCH).
+        var notInDeck = new { cards = new Dictionary<string, object[]> { ["ALT_CORE_B_AX_25_C"] = [new { reference = "ALT_ALIZE_B_AX_25_C", quantity = 1 }] } };
+        var notInDeckCreate = await client.PostAsJsonAsync("/api/decks", DeckBody("Not In Deck", lines, altArtOverrides: notInDeck));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, notInDeckCreate.StatusCode);
+        Assert.Contains("is not in the deck", await notInDeckCreate.Content.ReadAsStringAsync());
+
+        var notInDeckPatch = await client.PatchAsync($"/api/decks/{deck["id"]}", JsonContent.Create(new { altArtOverrides = notInDeck }));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, notInDeckPatch.StatusCode);
+
+        // Quantity < 1 is refused BEFORE Canonicalize filters it out.
+        var zeroQty = new { cards = new Dictionary<string, object[]> { ["ALT_CORE_B_AX_04_C"] = [new { reference = "ALT_CORE_A_AX_04_C", quantity = 0 }] } };
+        var zeroQtyCreate = await client.PostAsJsonAsync("/api/decks", DeckBody("Zero Qty", lines, altArtOverrides: zeroQty));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, zeroQtyCreate.StatusCode);
+        Assert.Contains("Quantity must be at least 1.", await zeroQtyCreate.Content.ReadAsStringAsync());
+
         // An old client replacing the list without the field: overrides for removed cards are dropped, tokens kept.
         var newLines = lines.Where(l => l.Reference != "ALT_CORE_B_AX_04_C").Append(new("ALT_CORE_B_AX_20_C", 3));
         var patched = await Json(await client.PatchAsync($"/api/decks/{deck["id"]}", new StringContent(

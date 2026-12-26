@@ -20,6 +20,20 @@ public sealed record CanonicalDeck(List<DeckLine> Lines, AltArtOverrides? Overri
 /// </summary>
 public static class DeckCanonicalizer
 {
+    /// <summary>Canonical gameplay lines only, without merging or clamping <see cref="AltArtOverrides"/>.</summary>
+    public static List<DeckLine> CanonicalLines(IReadOnlyList<DeckLine> lines, ICardCatalog catalog)
+    {
+        var order = new List<string>();
+        var quantities = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var line in lines.Where(l => l.Quantity > 0))
+        {
+            var canonical = catalog.CanonicalReference(line.Reference) ?? line.Reference;
+            if (!quantities.ContainsKey(canonical)) order.Add(canonical);
+            quantities[canonical] = quantities.GetValueOrDefault(canonical) + line.Quantity;
+        }
+        return order.Select(c => new DeckLine(c, quantities[c])).ToList();
+    }
+
     /// <param name="lines">Deck lines as sent (any print).</param>
     /// <param name="explicitOverrides">Overrides sent with the lines (new clients), applied after the prints found in the lines.</param>
     /// <param name="tokens">Token overrides to keep.</param>
@@ -39,14 +53,14 @@ public static class DeckCanonicalizer
             if (canonical != line.Reference) AddPrint(prints, canonical, line);
         }
 
-        if (explicitOverrides is not null)
+        if (explicitOverrides?.Cards is not null)
         {
             foreach (var (key, replacements) in explicitOverrides.Cards)
             {
                 var canonical = Canonical(key);
                 // An explicit override may name the canonical print itself: "base art for this deck", pinned
                 // over the player's global preferences. Plain canonical lines in the list never pin anything.
-                foreach (var replacement in replacements.Where(r => r.Quantity > 0))
+                foreach (var replacement in (replacements ?? []).Where(r => r.Quantity > 0))
                     AddPrint(prints, canonical, replacement);
             }
         }
