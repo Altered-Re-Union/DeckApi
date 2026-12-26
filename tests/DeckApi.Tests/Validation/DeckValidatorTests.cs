@@ -89,7 +89,30 @@ public class DeckValidatorTests
         Assert.Contains(ValidationCodes.CardSuspended, codes);
 
         // Sandbox allows suspended cards and has no faction rule.
-        Assert.DoesNotContain(ValidationCodes.CardSuspended, Codes(Validate("sandbox", deck)));
+        var sandbox = Validate("sandbox", deck);
+        Assert.DoesNotContain(ValidationCodes.CardSuspended, Codes(sandbox));
+        Assert.Equal(["hero", "deckSize", "sets", "cards"], sandbox.Detail.Select(d => d.Rule));
+    }
+
+    [Fact]
+    public void Sandbox_test_and_sealed_omit_unconstrained_rules_from_legality_detail()
+    {
+        var multiFaction = TestCards.StandardAxDeck();
+        multiFaction[1] = multiFaction[1] with { Quantity = 2 };
+        multiFaction.Add(new("ALT_CORE_B_BR_06_C", 1)); // different faction + suspended
+
+        foreach (var format in new[] { "sandbox", "test" })
+        {
+            var result = Validate(format, multiFaction);
+            Assert.True(result.Legal);
+            Assert.Equal(["hero", "deckSize", "sets", "cards"], result.Detail.Select(d => d.Rule));
+        }
+
+        var sealedDeck = TestCards.StandardAxDeck().Take(11).ToList();
+        var pool = sealedDeck.ToDictionary(l => l.Reference, l => l.Quantity);
+        var sealedResult = Validate("sealed", sealedDeck, pool);
+        Assert.True(sealedResult.Legal);
+        Assert.Equal(["hero", "deckSize", "faction", "cards", "pool"], sealedResult.Detail.Select(d => d.Rule));
     }
 
     [Fact]
@@ -195,5 +218,30 @@ public class ValidationMessagesTests
         var catalog = TestCards.LoadedCatalog();
         var errors = Messages.Translate([new ValidationError(ValidationCodes.CardSuspended, "ALT_CORE_B_AX_04_C")], locale, catalog);
         Assert.Equal(expected, Assert.Single(errors).Message);
+    }
+
+    [Fact]
+    public void Translates_unique_allowlist_errors_with_reference_and_avoids_duplication_without_name()
+    {
+        var catalog = TestCards.LoadedCatalog();
+        var errors = Messages.Translate(
+        [
+            new ValidationError(ValidationCodes.UniqueNotInAllowlist, "ALT_CORE_B_AX_04_U_1", new() { ["format"] = "Frontier" }),
+            new ValidationError(ValidationCodes.UniqueNotInAllowlist, "ALT_CORE_B_AX_04_U_2", new() { ["format"] = "Frontier" }),
+        ], "fr-FR", catalog);
+
+        Assert.Equal("La carte unique « Card AX 4 (fr) » (ALT_CORE_B_AX_04_U_1) ne fait pas partie de la liste autorisée du format Frontier.", errors[0].Message);
+        Assert.Equal("La carte unique « Card AX 4 (fr) » (ALT_CORE_B_AX_04_U_2) ne fait pas partie de la liste autorisée du format Frontier.", errors[1].Message);
+        Assert.NotEqual(errors[0].Message, errors[1].Message);
+
+        var en = Messages.Translate([new ValidationError(ValidationCodes.UniqueNotInAllowlist, "ALT_CORE_B_AX_04_U_1", new() { ["format"] = "Frontier" })], "en", catalog);
+        Assert.Equal("Unique card \"Card AX 4\" (ALT_CORE_B_AX_04_U_1) is not part of the Frontier format allowlist.", Assert.Single(en).Message);
+
+        // When card name falls back to the reference itself, do not repeat "(ALT_...)".
+        var noName = Messages.Translate(new ValidationError(ValidationCodes.UniqueNotInAllowlist, "ALT_CORE_B_AX_04_U_1", new() { ["format"] = "Frontier" }), "en");
+        Assert.Equal("Unique card \"ALT_CORE_B_AX_04_U_1\" is not part of the Frontier format allowlist.", noName.Message);
+
+        foreach (var lang in Messages.Languages)
+            Assert.DoesNotContain("{", Messages.Translate(new ValidationError(ValidationCodes.UniqueNotInAllowlist, "ALT_CORE_B_AX_04_U_1", new() { ["format"] = "Frontier" }), lang, _ => "Card AX 4").Message);
     }
 }

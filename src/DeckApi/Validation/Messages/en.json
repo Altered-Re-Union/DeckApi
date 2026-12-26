@@ -17,7 +17,7 @@
   "deck.uniques.heroLimit": "Hero \"{card}\" allows maximum {max} Unique cards (found {count}).",
   "deck.rares.tooMany": "This format allows maximum {max} rare cards (found {count}).",
   "deck.exalted.tooMany": "This format allows maximum {max} exalted cards (found {count}).",
-  "card.unique.notInAllowlist": "Unique card \"{card}\" is not part of the {format} format allowlist.",
+  "card.unique.notInAllowlist": "Unique card \"{card}\"{cardRef} is not part of the {format} format allowlist.",
   "sealed.pool.unavailable": "Could not verify your sealed pool (no active tournament, or altered-draft is unreachable) — deck cannot be validated right now.",
   "sealed.pool.missing": "Card \"{card}\" is not in your sealed pool.",
   "sealed.pool.exceeded": "Card \"{card}\": only {pool} in your pool, deck has {count}."

@@ -23,8 +23,6 @@ public sealed record ValidationResult(List<ValidationError> Errors, List<Legalit
 /// </summary>
 public static class DeckValidator
 {
-    private static readonly string[] BaseRules = ["hero", "deckSize", "faction", "sets", "bannedCards", "suspendedCards", "cards"];
-
     /// <param name="sealedPool">Sealed only: reference → copies in the player's pool; null = pool unavailable (fails closed).</param>
     public static ValidationResult Validate(
         FormatDefinition format,
@@ -203,8 +201,17 @@ public static class DeckValidator
             }
         }
 
+        var baseRules = new List<string>(7);
+        if (format.RequireHero) baseRules.Add("hero");
+        baseRules.Add("deckSize");
+        if (format.MaxFactions is not null) baseRules.Add("faction");
+        if (format.AllowedSets.Length > 0 || format.ForbiddenSets.Length > 0) baseRules.Add("sets");
+        if (!format.AllowBanned) baseRules.Add("bannedCards");
+        if (!format.AllowSuspended) baseRules.Add("suspendedCards");
+        baseRules.Add("cards");
+
         var failed = errors.Select(e => e.Rule).ToHashSet();
-        var detail = BaseRules.Concat(formatRules)
+        var detail = baseRules.Concat(formatRules)
             .Select(rule => new LegalityRule(rule, !failed.Contains(rule)))
             .ToList();
         return new ValidationResult(errors, detail);

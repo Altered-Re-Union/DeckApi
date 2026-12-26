@@ -17,7 +17,7 @@
   "deck.uniques.heroLimit": "Le héros « {card} » autorise au maximum {max} cartes uniques ({count} trouvées).",
   "deck.rares.tooMany": "Ce format autorise au maximum {max} cartes rares ({count} trouvées).",
   "deck.exalted.tooMany": "Ce format autorise au maximum {max} cartes exaltées ({count} trouvées).",
-  "card.unique.notInAllowlist": "La carte unique « {card} » ne fait pas partie de la liste autorisée du format {format}.",
+  "card.unique.notInAllowlist": "La carte unique « {card} »{cardRef} ne fait pas partie de la liste autorisée du format {format}.",
   "sealed.pool.unavailable": "Impossible de vérifier votre pool scellé (aucun tournoi actif, ou altered-draft injoignable) : le deck ne peut pas être validé pour le moment.",
   "sealed.pool.missing": "La carte « {card} » n'est pas dans votre pool scellé.",
   "sealed.pool.exceeded": "Carte « {card} » : seulement {pool} dans votre pool, le deck en contient {count}."

@@ -17,7 +17,7 @@
   "deck.uniques.heroLimit": "L'eroe «{card}» consente al massimo {max} carte uniche ({count} trovate).",
   "deck.rares.tooMany": "Questo formato consente al massimo {max} carte rare ({count} trovate).",
   "deck.exalted.tooMany": "Questo formato consente al massimo {max} carte esaltate ({count} trovate).",
-  "card.unique.notInAllowlist": "La carta unica «{card}» non è consentita nel formato {format}.",
+  "card.unique.notInAllowlist": "La carta unica «{card}»{cardRef} non è consentita nel formato {format}.",
   "sealed.pool.unavailable": "Impossibile verificare il tuo pool sealed (nessun torneo attivo o altered-draft non raggiungibile): il mazzo non può essere validato al momento.",
   "sealed.pool.missing": "La carta «{card}» non è nel tuo pool sealed.",
   "sealed.pool.exceeded": "Carta «{card}»: solo {pool} nel tuo pool, il mazzo ne ha {count}."

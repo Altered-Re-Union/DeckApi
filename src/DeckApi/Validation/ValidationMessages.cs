@@ -53,11 +53,18 @@ public sealed partial class ValidationMessages
                        ?? _catalogs[DefaultLanguage].GetValueOrDefault(error.Code)
                        ?? error.Code;
 
+        var resolvedCardName = error.Reference is null ? null : cardName?.Invoke(error.Reference);
         var message = Placeholder().Replace(template, m =>
         {
             var key = m.Groups[1].Value;
             if (key == "card")
-                return error.Reference is null ? "" : cardName?.Invoke(error.Reference) ?? error.Reference;
+                return error.Reference is null ? "" : resolvedCardName ?? error.Reference;
+            if (key == "cardRef")
+                return error.Reference is not null
+                       && !string.IsNullOrEmpty(resolvedCardName)
+                       && !string.Equals(resolvedCardName, error.Reference, StringComparison.Ordinal)
+                    ? $" ({error.Reference})"
+                    : "";
             return error.Params?.GetValueOrDefault(key) ?? m.Value;
         });
         return new TranslatedError(error.Code, error.Reference, message);
