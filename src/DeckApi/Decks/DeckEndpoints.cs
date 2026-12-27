@@ -99,28 +99,30 @@ public static class DeckEndpoints
 
     /// <summary>
     /// GET /api/decks/{id}/game — the deck as Altered Arena's game engines read it (<see cref="GameDeckPresenter"/>), to whoever
-    /// may read the deck: the app for its player, the lobby (<c>ApiKeys:Lobby</c>) for any deck a player brings. Playing a deck is
-    /// not viewing its page: no view counted. 503 when the card catalog is not loaded or the contents of its Uniques cannot be
-    /// read: a deck without them cannot be played, and the app would keep it.
+    /// may read the deck: public decks anonymously, private decks only to their owner with <c>read-decks</c> scope (never via a
+    /// shared lobby service key, preventing confused-deputy exfiltration). Playing a deck is not viewing its page: no view counted.
+    /// 503 when the card catalog is not loaded or the contents of its Uniques cannot be read: a deck without them cannot be played,
+    /// and the app would keep it.
     /// </summary>
     private static async Task<IResult> GetForGame(Guid id, HttpContext http, DeckDbContext db, DeckService service, LegacySyncService sync, GameDeckPresenter presenter, IConfiguration config, CancellationToken ct)
     {
-        var (deck, _, refused) = await ReadAsync(id, http, db, service, sync, config, "ApiKeys:Lobby", includeDetails: false, ct);
+        var (deck, _, refused) = await ReadAsync(id, http, db, service, sync, config, serviceKeyConfigName: null, includeDetails: false, ct);
         if (deck is null) return refused!;
         return await presenter.RenderAsync(deck, Single(http.Request.Query["locale"]), ct) is { } json
             ? Results.Json(json)
             : Problems.Unavailable("The card data of this deck cannot be read right now.");
     }
 
-    /// <summary>A deck the caller may read (public, their own, or any for a service with its key), or why not.</summary>
+    /// <summary>A deck the caller may read (public, their own, or any for a service with its key when allowed), or why not.</summary>
     private static async Task<(Deck? Deck, bool IsService, IResult? Refused)> ReadAsync(
         Guid id, HttpContext http, DeckDbContext db, DeckService service, LegacySyncService sync, IConfiguration config,
-        string serviceKeyConfigName, bool includeDetails, CancellationToken ct)
+        string? serviceKeyConfigName, bool includeDetails, CancellationToken ct)
     {
-        // altered-bga-api (GET /api/decks/{id}) and Altered Arena's lobby (GET /api/decks/{id}/game) read any deck by id,
-        // like the old public GET /api/bga/decks/{id} (BGA only knows the id). Owner visibility is not enforced for them.
+        // altered-bga-api (GET /api/decks/{id}) reads any deck by id like the old public GET /api/bga/decks/{id} (BGA only
+        // knows the id). User-initiated game reads (GET /api/decks/{id}/game) pass serviceKeyConfigName: null so private
+        // decks always enforce caller owner authorization.
         var key = http.Request.Headers[ApiKeyAuthenticationHandler.HeaderName];
-        var isService = ApiKeyAuthenticationHandler.Matches(key, config[serviceKeyConfigName]);
+        var isService = serviceKeyConfigName is not null && ApiKeyAuthenticationHandler.Matches(key, config[serviceKeyConfigName]);
 
         var caller = http.CurrentUser();
         var token = http.BearerToken();

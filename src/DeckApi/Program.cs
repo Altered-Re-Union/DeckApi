@@ -129,7 +129,10 @@ public partial class Program;
 
 internal static class CorsOrigins
 {
-    /// <summary>Same semantics as the old API's <c>CORS_ALLOW_ORIGIN</c> regex. Empty = any origin.</summary>
+    /// <summary>Allow only origins matching <c>Cors:AllowOriginRegex</c>. Empty/missing config fails closed, and <c>null</c> origins are never reflected.</summary>
     public static bool IsAllowed(string origin, string? regex) =>
-        string.IsNullOrEmpty(regex) || System.Text.RegularExpressions.Regex.IsMatch(origin, regex);
+        !string.IsNullOrWhiteSpace(regex)
+        && !string.IsNullOrWhiteSpace(origin)
+        && !string.Equals(origin, "null", StringComparison.OrdinalIgnoreCase)
+        && System.Text.RegularExpressions.Regex.IsMatch(origin, regex);
 }

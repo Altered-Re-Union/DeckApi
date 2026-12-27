@@ -91,5 +91,81 @@ public class DeckCanonicalizerTests
         var diffUnique = new AltArtOverrides { Cards = { ["ALT_CORE_B_AX_04_U_1"] = [new("ALT_CORE_B_AX_04_U_2", 1)] } };
         var uniqErr = Assert.Single(AltArtOverridesRules.Validate(diffUnique, lines, Catalog));
         Assert.Contains("same unique required", uniqErr.Message);
+
+        // Overflowing quantities (> 100 or summing past int.MaxValue) are rejected instead of wrapping or throwing.
+        var overflowDistinct = new AltArtOverrides
+        {
+            Cards =
+            {
+                ["ALT_CORE_B_AX_04_C"] = [new("ALT_CORE_A_AX_04_C", int.MaxValue), new("ALT_ALIZE_B_AX_04_C", int.MaxValue)],
+            },
+        };
+        var overflowErrors = AltArtOverridesRules.Validate(overflowDistinct, lines, Catalog);
+        Assert.Equal(2, overflowErrors.Count);
+        Assert.All(overflowErrors, e => Assert.Contains("at most 100", e.Message));
+
+        // Non-token cards (regular characters and uniques) are rejected in altArtOverrides.tokens; TOKEN and TOKEN_MANA pass.
+        var badTokenChar = new AltArtOverrides { Tokens = [new("ALT_CORE_B_AX_04_C", 1)] };
+        var badTokenCharErr = Assert.Single(AltArtOverridesRules.Validate(badTokenChar, lines, Catalog));
+        Assert.Contains("is not a token", badTokenCharErr.Message);
+
+        var badTokenUnique = new AltArtOverrides { Tokens = [new("ALT_CORE_B_AX_04_U_1", 1)] };
+        var badTokenUniqueErr = Assert.Single(AltArtOverridesRules.Validate(badTokenUnique, lines, Catalog));
+        Assert.Contains("is not a token", badTokenUniqueErr.Message);
+
+        var manaToken = new AltArtOverrides { Tokens = [new("ALT_CORE_B_NE_01_C", 1)] };
+        Assert.Empty(AltArtOverridesRules.Validate(manaToken, lines, Catalog));
+
+        var hugeTokenQty = new AltArtOverrides { Tokens = [new("ALT_CORE_A_BR_31_C", 101)] };
+        var hugeTokenErr = Assert.Single(AltArtOverridesRules.Validate(hugeTokenQty, lines, Catalog));
+        Assert.Contains("at most 100", hugeTokenErr.Message);
+    }
+
+    [Fact]
+    public void Explicit_overrides_replace_concrete_prints_inferred_from_deckCards()
+    {
+        // deckCards carries concrete alt-art print ALT_CORE_A_AX_04_C x 2, but explicit altArtOverrides pins base art.
+        List<DeckLine> sent =
+        [
+            new("ALT_CORE_A_AX_04_C", 2),
+            new("ALT_CORE_A_AX_05_R1", 1),
+        ];
+        var explicitOverrides = new AltArtOverrides
+        {
+            Cards =
+            {
+                ["ALT_CORE_B_AX_04_C"] = [new("ALT_CORE_B_AX_04_C", 2)],
+            },
+        };
+
+        var canonical = DeckCanonicalizer.Canonicalize(sent, explicitOverrides, null, Catalog);
+
+        Assert.Equal([new DeckLine("ALT_CORE_B_AX_04_C", 2)], canonical.Overrides!.Cards["ALT_CORE_B_AX_04_C"]);
+        // Other cards without explicit overrides still keep prints inferred from deckCards.
+        Assert.Equal([new DeckLine("ALT_CORE_A_AX_05_R1", 1)], canonical.Overrides.Cards["ALT_CORE_B_AX_05_R1"]);
+
+        // Canonicalize also sums large duplicate quantities safely without throwing OverflowException.
+        var hugeExplicit = new AltArtOverrides
+        {
+            Cards =
+            {
+                ["ALT_CORE_B_AX_04_C"] = [new("ALT_CORE_A_AX_04_C", int.MaxValue), new("ALT_CORE_A_AX_04_C", int.MaxValue)],
+            },
+        };
+        var clamped = DeckCanonicalizer.Canonicalize([new("ALT_CORE_B_AX_04_C", 2)], hugeExplicit, null, Catalog);
+        Assert.Equal([new DeckLine("ALT_CORE_A_AX_04_C", 2)], clamped.Overrides!.Cards["ALT_CORE_B_AX_04_C"]);
+    }
+
+    [Theory]
+    [InlineData("https://example.invalid", null, false)]
+    [InlineData("https://example.invalid", "", false)]
+    [InlineData("https://example.invalid", "   ", false)]
+    [InlineData("null", ".*", false)]
+    [InlineData("NULL", "^.*$", false)]
+    [InlineData("https://website.altered.local.gd", @"^https://website\.altered\.local\.gd$", true)]
+    [InlineData("https://example.invalid", @"^https://website\.altered\.local\.gd$", false)]
+    public void CorsOrigins_fails_closed_on_empty_regex_and_null_origin(string origin, string? regex, bool expected)
+    {
+        Assert.Equal(expected, CorsOrigins.IsAllowed(origin, regex));
     }
 }

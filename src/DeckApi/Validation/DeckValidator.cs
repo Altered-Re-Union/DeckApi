@@ -141,7 +141,7 @@ public static class DeckValidator
             formatRules.Add("uniqueQuantity");
             var uniques = CountRarity(Rarity.Unique);
             int? limit = format.UniqueLimitsByHero is null ? format.MaxUniques
-                : hero.Line is null ? 0
+                : hero.Line is null ? format.MinHeroUniqueLimit()
                 : format.UniqueLimitForHero(hero.Card.EnglishName);
             if (limit is { } l && uniques > l)
             {

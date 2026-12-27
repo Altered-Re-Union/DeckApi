@@ -138,10 +138,11 @@ public sealed class DeckApiTests(DeckApiFactory factory)
         Assert.Equal(HttpStatusCode.Forbidden, (await factory.ClientFor("user-game-other").GetAsync($"{priv}/game")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await anonymous.GetAsync($"/api/decks/{Guid.NewGuid()}/game")).StatusCode);
 
-        // Least privilege: ApiKeys:Lobby unlocks /game ONLY, not GET /api/decks/{id}; ApiKeys:Bga unlocks GET /api/decks/{id} ONLY, not /game.
+        // Least privilege: ApiKeys:Bga unlocks GET /api/decks/{id} ONLY (not /game).
+        // Private decks on /game ALWAYS enforce owner authorization: ApiKeys:Lobby never bypasses !deck.IsPublic.
         foreach (var (path, key, expected) in new[]
         {
-            ($"{priv}/game", DeckApiFactory.LobbyKey, HttpStatusCode.OK),
+            ($"{priv}/game", DeckApiFactory.LobbyKey, HttpStatusCode.Unauthorized),
             ($"{priv}/game", DeckApiFactory.BgaKey, HttpStatusCode.Unauthorized),
             ($"{priv}/game", "another key", HttpStatusCode.Unauthorized),
             (priv, DeckApiFactory.BgaKey, HttpStatusCode.OK),
@@ -151,6 +152,18 @@ public sealed class DeckApiTests(DeckApiFactory factory)
             var request = new HttpRequestMessage(HttpMethod.Get, path);
             request.Headers.Add("X-Api-Key", key);
             Assert.Equal(expected, (await anonymous.SendAsync(request)).StatusCode);
+        }
+
+        // Non-owner bearer with ApiKeys:Lobby is still forbidden on private /game; owner bearer succeeds.
+        using (var otherWithKey = new HttpRequestMessage(HttpMethod.Get, $"{priv}/game"))
+        {
+            otherWithKey.Headers.Add("X-Api-Key", DeckApiFactory.LobbyKey);
+            Assert.Equal(HttpStatusCode.Forbidden, (await factory.ClientFor("user-game-other").SendAsync(otherWithKey)).StatusCode);
+        }
+        using (var ownerWithKey = new HttpRequestMessage(HttpMethod.Get, $"{priv}/game"))
+        {
+            ownerWithKey.Headers.Add("X-Api-Key", DeckApiFactory.LobbyKey);
+            Assert.Equal(HttpStatusCode.OK, (await owner.SendAsync(ownerWithKey)).StatusCode);
         }
 
         // ?locale= on /game localizes card and hero names (default is French).
@@ -327,6 +340,56 @@ public sealed class DeckApiTests(DeckApiFactory factory)
         var zeroQtyCreate = await client.PostAsJsonAsync("/api/decks", DeckBody("Zero Qty", lines, altArtOverrides: zeroQty));
         Assert.Equal(HttpStatusCode.UnprocessableEntity, zeroQtyCreate.StatusCode);
         Assert.Contains("Quantity must be at least 1.", await zeroQtyCreate.Content.ReadAsStringAsync());
+
+        // Int32 overflow in altArtOverrides (same print twice OR two distinct prints wrapping to negative) is refused with 422.
+        var samePrintOverflow = new
+        {
+            cards = new Dictionary<string, object[]>
+            {
+                ["ALT_CORE_B_AX_04_C"] =
+                [
+                    new { reference = "ALT_CORE_A_AX_04_C", quantity = int.MaxValue },
+                    new { reference = "ALT_CORE_A_AX_04_C", quantity = int.MaxValue },
+                ],
+            },
+        };
+        var sameOverflowResp = await client.PostAsJsonAsync("/api/decks", DeckBody("Same Overflow", lines, altArtOverrides: samePrintOverflow));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, sameOverflowResp.StatusCode);
+
+        var distinctPrintOverflow = new
+        {
+            cards = new Dictionary<string, object[]>
+            {
+                ["ALT_CORE_B_AX_01_C"] =
+                [
+                    new { reference = "ALT_CORE_P_AX_01_C", quantity = int.MaxValue },
+                    new { reference = "ALT_CORE_B_AX_01_C", quantity = int.MaxValue },
+                ],
+            },
+        };
+        var distinctOverflowResp = await client.PostAsJsonAsync("/api/decks", DeckBody("Distinct Overflow", lines, altArtOverrides: distinctPrintOverflow));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, distinctOverflowResp.StatusCode);
+
+        // Non-token card in altArtOverrides.tokens is refused with 422.
+        var nonTokenOverride = new { tokens = new[] { new { reference = "ALT_CORE_B_AX_04_C", quantity = 1 } } };
+        var nonTokenResp = await client.PostAsJsonAsync("/api/decks", DeckBody("Non Token", lines, altArtOverrides: nonTokenOverride));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, nonTokenResp.StatusCode);
+        Assert.Contains("is not a token", await nonTokenResp.Content.ReadAsStringAsync());
+
+        // Explicit base-art override overrides concrete alt-art print sent in deckCards.
+        var altLines = lines.Select(l => l.Reference == "ALT_CORE_B_AX_04_C" ? new DeckLine("ALT_CORE_A_AX_04_C", l.Quantity) : l).ToList();
+        var pinBase = new
+        {
+            cards = new Dictionary<string, object[]>
+            {
+                ["ALT_CORE_B_AX_04_C"] = [new { reference = "ALT_CORE_B_AX_04_C", quantity = 3 }],
+            },
+        };
+        var pinnedDeck = await Json(await client.PostAsJsonAsync("/api/decks", DeckBody("Pin Base Over Alt", altLines, altArtOverrides: pinBase)));
+        var pinnedOverrides = pinnedDeck["altArtOverrides"]!["cards"]!["ALT_CORE_B_AX_04_C"]!.AsArray();
+        Assert.Single(pinnedOverrides);
+        Assert.Equal("ALT_CORE_B_AX_04_C", pinnedOverrides[0]!["reference"]!.GetValue<string>());
+        Assert.Equal(3, pinnedOverrides[0]!["quantity"]!.GetValue<int>());
 
         // An old client replacing the list without the field: overrides for removed cards are dropped, tokens kept.
         var newLines = lines.Where(l => l.Reference != "ALT_CORE_B_AX_04_C").Append(new("ALT_CORE_B_AX_20_C", 3));
@@ -608,5 +671,25 @@ public sealed class DeckApiTests(DeckApiFactory factory)
         Assert.Contains(standard["suspendedCards"]!.AsArray(), s => s!.GetValue<string>() == "BR_06_C");
         Assert.Contains(standard["sets"]!["forbidden"]!.AsArray(), s => s!.GetValue<string>() == "FUGUE");
         Assert.Equal(3, standard["limits"]!["maxCopiesPerName"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public async Task Cors_fails_closed_when_allow_origin_regex_is_empty()
+    {
+        var client = factory.CreateClient();
+        foreach (var origin in new[] { "https://example.invalid", "null" })
+        {
+            using var getReq = new HttpRequestMessage(HttpMethod.Get, "/api/formats");
+            getReq.Headers.Add("Origin", origin);
+            using var getRes = await client.SendAsync(getReq);
+            getRes.EnsureSuccessStatusCode();
+            Assert.False(getRes.Headers.Contains("Access-Control-Allow-Origin"), $"GET must not reflect origin '{origin}'.");
+
+            using var optReq = new HttpRequestMessage(HttpMethod.Options, "/api/formats");
+            optReq.Headers.Add("Origin", origin);
+            optReq.Headers.Add("Access-Control-Request-Method", "GET");
+            using var optRes = await client.SendAsync(optReq);
+            Assert.False(optRes.Headers.Contains("Access-Control-Allow-Origin"), $"OPTIONS must not reflect origin '{origin}'.");
+        }
     }
 }

@@ -35,13 +35,13 @@ public static class DeckCanonicalizer
     }
 
     /// <param name="lines">Deck lines as sent (any print).</param>
-    /// <param name="explicitOverrides">Overrides sent with the lines (new clients), applied after the prints found in the lines.</param>
+    /// <param name="explicitOverrides">Overrides sent with the lines (new clients); take precedence over concrete prints inferred from <paramref name="lines"/>.</param>
     /// <param name="tokens">Token overrides to keep.</param>
     public static CanonicalDeck Canonicalize(IReadOnlyList<DeckLine> lines, AltArtOverrides? explicitOverrides, List<DeckLine>? tokens, ICardCatalog catalog)
     {
         var order = new List<string>();
         var quantities = new Dictionary<string, int>(StringComparer.Ordinal);
-        var prints = new Dictionary<string, List<DeckLine>>(StringComparer.Ordinal);
+        var inferredPrints = new Dictionary<string, List<DeckLine>>(StringComparer.Ordinal);
 
         string Canonical(string reference) => catalog.CanonicalReference(reference) ?? reference;
 
@@ -49,21 +49,27 @@ public static class DeckCanonicalizer
         {
             var canonical = Canonical(line.Reference);
             if (!quantities.ContainsKey(canonical)) order.Add(canonical);
-            quantities[canonical] = quantities.GetValueOrDefault(canonical) + line.Quantity;
-            if (canonical != line.Reference) AddPrint(prints, canonical, line);
+            quantities[canonical] = checked(quantities.GetValueOrDefault(canonical) + line.Quantity);
+            if (canonical != line.Reference) AddPrint(inferredPrints, canonical, line);
         }
 
+        var explicitPrints = new Dictionary<string, List<DeckLine>>(StringComparer.Ordinal);
         if (explicitOverrides?.Cards is not null)
         {
             foreach (var (key, replacements) in explicitOverrides.Cards)
             {
                 var canonical = Canonical(key);
-                // An explicit override may name the canonical print itself: "base art for this deck", pinned
-                // over the player's global preferences. Plain canonical lines in the list never pin anything.
-                foreach (var replacement in (replacements ?? []).Where(r => r.Quantity > 0))
-                    AddPrint(prints, canonical, replacement);
+                // Explicit overrides take precedence over prints inferred from `deckCards` for this card
+                // (including pinning base art or clearing inferred prints with an empty list).
+                if (!explicitPrints.ContainsKey(canonical)) explicitPrints[canonical] = [];
+                foreach (var replacement in (replacements ?? []).Where(r => r is not null && r.Quantity > 0))
+                    AddPrint(explicitPrints, canonical, replacement);
             }
         }
+
+        var prints = new Dictionary<string, List<DeckLine>>(inferredPrints, StringComparer.Ordinal);
+        foreach (var (canonical, chosen) in explicitPrints)
+            prints[canonical] = chosen;
 
         var cards = new Dictionary<string, List<DeckLine>>(StringComparer.Ordinal);
         foreach (var (canonical, chosen) in prints)
@@ -72,7 +78,9 @@ public static class DeckCanonicalizer
             var kept = new List<DeckLine>();
             foreach (var group in chosen.GroupBy(p => p.Reference, StringComparer.Ordinal))
             {
-                var quantity = Math.Min(group.Sum(p => p.Quantity), available);
+                long groupSum = 0;
+                foreach (var p in group) groupSum += p.Quantity;
+                var quantity = (int)Math.Min(groupSum, available);
                 if (quantity <= 0) break;
                 kept.Add(new DeckLine(group.Key, quantity));
                 available -= quantity;

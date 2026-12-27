@@ -10,17 +10,19 @@ namespace DeckApi.Decks;
 /// </summary>
 public static class AltArtOverridesRules
 {
+    public const int MaxOverrideQuantity = 100;
+
     public static List<InputViolation> Validate(AltArtOverrides overrides, IReadOnlyList<DeckLine> lines, ICardCatalog catalog)
     {
         var violations = new List<InputViolation>();
-        var quantities = new Dictionary<string, int>(StringComparer.Ordinal);
+        var quantities = new Dictionary<string, long>(StringComparer.Ordinal);
         foreach (var line in lines.Where(l => l.Quantity > 0))
         {
             var canonical = catalog.CanonicalReference(line.Reference) ?? line.Reference;
-            quantities[canonical] = quantities.GetValueOrDefault(canonical) + line.Quantity;
+            quantities[canonical] = checked(quantities.GetValueOrDefault(canonical) + line.Quantity);
         }
 
-        var totalsByCanonical = new Dictionary<string, (string FirstPath, int Total)>(StringComparer.Ordinal);
+        var totalsByCanonical = new Dictionary<string, (string FirstPath, long Total)>(StringComparer.Ordinal);
 
         foreach (var (baseRef, rawReplacements) in overrides.Cards ?? [])
         {
@@ -33,10 +35,15 @@ public static class AltArtOverridesRules
             }
             if (!CardReference.TryParse(baseRef, out var parsedBase)) continue;
 
-            var entryTotal = 0;
+            long entryTotal = 0;
             foreach (var replacement in rawReplacements ?? [])
             {
-                if (!CardReference.TryParse(replacement.Reference, out var parsed))
+                if (replacement is null)
+                {
+                    violations.Add(new(path, "Override entry cannot be null."));
+                    continue;
+                }
+                if (string.IsNullOrWhiteSpace(replacement.Reference) || !CardReference.TryParse(replacement.Reference, out var parsed))
                     violations.Add(new(path, $"Invalid card reference \"{replacement.Reference}\"."));
                 else if (parsed.Family != parsedBase.Family || parsed.Rarity != parsedBase.Rarity)
                     violations.Add(new(path, $"\"{replacement.Reference}\" is not a print of \"{baseRef}\" (same family and rarity required)."));
@@ -47,12 +54,14 @@ public static class AltArtOverridesRules
 
                 if (replacement.Quantity < 1)
                     violations.Add(new(path, "Quantity must be at least 1."));
+                else if (replacement.Quantity > MaxOverrideQuantity)
+                    violations.Add(new(path, $"Quantity must be at most {MaxOverrideQuantity}."));
                 else
-                    entryTotal += replacement.Quantity;
+                    entryTotal = checked(entryTotal + replacement.Quantity);
             }
 
             totalsByCanonical[canonicalBase] = totalsByCanonical.TryGetValue(canonicalBase, out var prev)
-                ? (prev.FirstPath, prev.Total + entryTotal)
+                ? (prev.FirstPath, checked(prev.Total + entryTotal))
                 : (path, entryTotal);
         }
 
@@ -65,12 +74,34 @@ public static class AltArtOverridesRules
 
         foreach (var token in overrides.Tokens ?? [])
         {
-            if (!CardReference.TryParse(token.Reference, out var parsedToken))
+            if (token is null)
+            {
+                violations.Add(new("altArtOverrides.tokens", "Token override entry cannot be null."));
+                continue;
+            }
+            if (string.IsNullOrWhiteSpace(token.Reference) || !CardReference.TryParse(token.Reference, out var parsedToken))
                 violations.Add(new("altArtOverrides.tokens", $"Invalid card reference \"{token.Reference}\"."));
-            else if (catalog.IsLoaded && !PrintExists(catalog, parsedToken))
-                violations.Add(new("altArtOverrides.tokens", $"Card print \"{token.Reference}\" does not exist."));
+            else if (catalog.IsLoaded)
+            {
+                if (parsedToken.IsUnique)
+                {
+                    violations.Add(new("altArtOverrides.tokens", catalog.IsKnownUnique(parsedToken)
+                        ? $"Card \"{token.Reference}\" is not a token."
+                        : $"Card print \"{token.Reference}\" does not exist."));
+                }
+                else if (catalog.GetPrint(parsedToken.Value) is not { } print)
+                {
+                    violations.Add(new("altArtOverrides.tokens", $"Card print \"{token.Reference}\" does not exist."));
+                }
+                else if (!print.IsToken)
+                {
+                    violations.Add(new("altArtOverrides.tokens", $"Card \"{token.Reference}\" is not a token."));
+                }
+            }
             if (token.Quantity < 1)
                 violations.Add(new("altArtOverrides.tokens", "Quantity must be at least 1."));
+            else if (token.Quantity > MaxOverrideQuantity)
+                violations.Add(new("altArtOverrides.tokens", $"Quantity must be at most {MaxOverrideQuantity}."));
         }
         return violations;
     }

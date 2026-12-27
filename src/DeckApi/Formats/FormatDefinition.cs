@@ -104,6 +104,22 @@ public sealed class FormatDefinition
         }
         return MaxUniques;
     }
+
+    /// <summary>
+    /// Baseline unique limit for a hero-keyed format (<see cref="UniqueLimitsByHero"/>) when no hero is present yet:
+    /// the lowest numeric hero limit (matching website <c>uniqueLimit(rules, null)</c>), falling back to <see cref="MaxUniques"/>.
+    /// </summary>
+    public int? MinHeroUniqueLimit()
+    {
+        if (UniqueLimitsByHero is null || UniqueLimitsByHero.Count == 0) return MaxUniques;
+        int? min = null;
+        foreach (var key in UniqueLimitsByHero.Keys)
+        {
+            if (int.TryParse(key, out var parsed) && (min is null || parsed < min))
+                min = parsed;
+        }
+        return min ?? MaxUniques;
+    }
 }
 
 /// <summary>

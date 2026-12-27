@@ -30,6 +30,7 @@ public sealed class CatalogCard
     public List<Ability> Abilities { get; init; } = [];
 
     [JsonIgnore] public bool IsHero => CardType?.Reference?.Contains("HERO", StringComparison.OrdinalIgnoreCase) == true;
+    [JsonIgnore] public bool IsToken => CardType?.Reference?.StartsWith("TOKEN", StringComparison.OrdinalIgnoreCase) == true;
 
     /// <summary>
     /// Localized lookup accepting either a short locale (<c>fr</c>) or a full one (<c>fr_FR</c>), falling back

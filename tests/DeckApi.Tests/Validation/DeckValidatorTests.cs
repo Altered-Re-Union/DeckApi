@@ -171,6 +171,39 @@ public class DeckValidatorTests
     }
 
     [Fact]
+    public void Singleton_without_hero_uses_baseline_min_hero_unique_limit()
+    {
+        // 0 heroes + 1 unique: hero fails, uniqueQuantity passes (baseline min hero limit = 3, matching website format-rules.ts).
+        var oneUnique = new List<DeckLine>
+        {
+            new("ALT_CORE_B_AX_04_U_1", 1),
+            new("ALT_CORE_B_AX_04_C", 1),
+        };
+        var res1 = Validate("singleton", oneUnique);
+        Assert.False(res1.Detail.Single(d => d.Rule == "hero").Ok);
+        Assert.True(res1.Detail.Single(d => d.Rule == "uniqueQuantity").Ok);
+        Assert.DoesNotContain(ValidationCodes.UniquesTooMany, Codes(res1));
+
+        // 0 heroes + 3 uniques: still within baseline limit 3.
+        var threeUniques = new List<DeckLine>
+        {
+            new("ALT_CORE_B_AX_04_U_1", 1),
+            new("ALT_CORE_B_AX_04_U_2", 1),
+            new("ALT_CORE_B_AX_04_U_3", 1),
+        };
+        var res3 = Validate("singleton", threeUniques);
+        Assert.True(res3.Detail.Single(d => d.Rule == "uniqueQuantity").Ok);
+
+        // 0 heroes + 4 uniques: exceeds baseline limit 3 -> deck.uniques.tooMany with max=3.
+        var fourUniques = new List<DeckLine>(threeUniques) { new("ALT_CORE_B_AX_04_U_4", 1) };
+        var res4 = Validate("singleton", fourUniques);
+        Assert.False(res4.Detail.Single(d => d.Rule == "uniqueQuantity").Ok);
+        var err = Assert.Single(res4.Errors, e => e.Code == ValidationCodes.UniquesTooMany);
+        Assert.Equal("3", err.Params!["max"]);
+        Assert.Equal("4", err.Params["count"]);
+    }
+
+    [Fact]
     public void Sealed_pool_membership_and_fail_closed()
     {
         var deck = TestCards.StandardAxDeck().Take(11).ToList(); // hero + 30 cards
