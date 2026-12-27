@@ -37,6 +37,8 @@ Deck permissions are Keycloak client scopes. They are read from the access token
 - The names are configurable with `Auth:ReadDecksScope` and `Auth:WriteDecksScope`.
 - `Auth:RequireDeckScopes=false` disables the check, for example while clients are being given the scopes.
 
+altered-draft creates and updates **sealed** decks with `X-Api-Key: <ApiKeys:AlteredDraft>` next to the player's own token, which then does not need `write-deck` (`POST /api/decks`, `PATCH /api/decks/{id}`; not `PUT` nor `DELETE`). BGA's tokens only carry `read-decks`, and altered-draft saves a random deck on BGA's deck list call for a player who built none. The token still says whose deck it is: the key alone is a 401.
+
 altered-bga-api can read any deck by id with `X-Api-Key: <ApiKeys:Bga>`, like the old public `GET /api/bga/decks/{id}`.
 
 These are new:
@@ -223,6 +225,7 @@ with the latest version loaded.
 | `Legacy:TimeoutMs` | 2000 | |
 | `ApiKeys:Maintenance` | empty | key for the revalidate endpoint; empty means the endpoint is closed |
 | `ApiKeys:Bga` | empty | altered-bga-api's key to read any deck by id |
+| `ApiKeys:AlteredDraft` | empty | altered-draft's key to write a player's sealed decks without `write-deck`; empty means no such exception |
 | `GameApi:BaseUrl` | empty | GameApi; empty disables the tournament deck import |
 | `GameApi:ApiKey` | empty | GameApi's `ApiKeys:DeckApi` |
 | `GameApi:SyncMinutes` | 10 | import interval; 0 = only through the admin endpoint |

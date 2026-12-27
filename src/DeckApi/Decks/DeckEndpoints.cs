@@ -20,9 +20,9 @@ public static class DeckEndpoints
         var decks = app.MapGroup("/api/decks");
 
         decks.MapGet("", ListMine).RequireAuthorization(AuthPolicies.ReadDecks);
-        decks.MapPost("", Create).RequireAuthorization(AuthPolicies.WriteDecks);
+        decks.MapPost("", Create).RequireAuthorization(AuthPolicies.WriteDecksOrSealedService);
         decks.MapGet("/{id:guid}", Get); // public decks stay anonymous; private ones need read-decks (checked inside)
-        decks.MapPatch("/{id:guid}", Update).RequireAuthorization(AuthPolicies.WriteDecks);
+        decks.MapPatch("/{id:guid}", Update).RequireAuthorization(AuthPolicies.WriteDecksOrSealedService);
         decks.MapPut("/{id:guid}", Update).RequireAuthorization(AuthPolicies.WriteDecks);
         decks.MapDelete("/{id:guid}", Delete).RequireAuthorization(AuthPolicies.WriteDecks);
         decks.MapPost("/{id:guid}/upvote", ToggleUpvote).RequireAuthorization(AuthPolicies.User);
@@ -124,13 +124,14 @@ public static class DeckEndpoints
         db.Decks.Include(d => d.User).Include(d => d.TournamentResults).AsNoTracking()
             .FirstOrDefaultAsync(d => d.Id == id || d.LegacyId == id, ct);
 
-    private static async Task<IResult> Create(HttpContext http, DeckService service, DeckPresenter presenter, IFormatCatalog formats, CancellationToken ct)
+    private static async Task<IResult> Create(HttpContext http, DeckService service, DeckPresenter presenter, IFormatCatalog formats, IConfiguration config, CancellationToken ct)
     {
         var user = http.CurrentUser()!;
         if (await ReadBody(http, ct) is not { } body) return Problems.BadRequest("Syntax error: the request body must be a JSON object.");
 
         var violations = new List<InputViolation>();
         var request = DeckWriteRequest.Parse(body, isCreate: true, formats, violations);
+        if (!SealedDecks.MayWrite(http.User, config, request.Format.HasValue ? request.Format.Value?.Code : null)) return Problems.Forbidden();
         if (violations.Count > 0) return Problems.Validation(violations);
 
         var result = await service.CreateAsync(user, request, Caller(http, user), ct);
@@ -138,12 +139,13 @@ public static class DeckEndpoints
         return Results.Json(presenter.Render(result.Deck, http.Request.Query["locale"].FirstOrDefault()), statusCode: 201);
     }
 
-    private static async Task<IResult> Update(Guid id, HttpContext http, DeckDbContext db, DeckService service, DeckPresenter presenter, IFormatCatalog formats, CancellationToken ct)
+    private static async Task<IResult> Update(Guid id, HttpContext http, DeckDbContext db, DeckService service, DeckPresenter presenter, IFormatCatalog formats, IConfiguration config, CancellationToken ct)
     {
         var user = http.CurrentUser()!;
         var deck = await db.Decks.FirstOrDefaultAsync(d => d.Id == id || d.LegacyId == id, ct);
         if (deck is null) return Problems.NotFound();
         if (deck.UserId != user.Id || deck.Source == DeckSource.Tournament) return Problems.Forbidden();
+        if (!SealedDecks.MayWrite(http.User, config, deck.Format)) return Problems.Forbidden();
         if (await ReadBody(http, ct) is not { } body) return Problems.BadRequest("Syntax error: the request body must be a JSON object.");
 
         var violations = new List<InputViolation>();

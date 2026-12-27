@@ -2,6 +2,7 @@ using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
 using DeckApi.Data;
+using DeckApi.Decks;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
@@ -14,6 +15,7 @@ public static class AuthPolicies
     public const string User = "user";
     public const string ReadDecks = "read-decks";
     public const string WriteDecks = "write-decks";
+    public const string WriteDecksOrSealedService = "write-decks-or-sealed-service";
     public const string Admin = "admin";
     public const string MaintenanceApiKey = "maintenance-api-key";
     public const string AdminClaim = "deckapi_admin";
@@ -83,6 +85,10 @@ public static class AuthSetup
                 .RequireAssertion(ctx => DeckClaims.CanRead(ctx.User, config)))
             .AddPolicy(AuthPolicies.WriteDecks, p => p.AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme).RequireAuthenticatedUser()
                 .RequireAssertion(ctx => DeckClaims.CanWrite(ctx.User, config)))
+            // Always a player's token; the service key only stands in for the missing scope. The endpoint then checks the format.
+            .AddPolicy(AuthPolicies.WriteDecksOrSealedService, p => p.AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme).RequireAuthenticatedUser()
+                .RequireAssertion(ctx => DeckClaims.CanWrite(ctx.User, config)
+                    || (ctx.Resource is HttpContext http && SealedDecks.IsSealedService(http.Request, config))))
             .AddPolicy(AuthPolicies.Admin, p => p.AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme).RequireClaim(AuthPolicies.AdminClaim, "true"))
             .AddPolicy(AuthPolicies.MaintenanceApiKey, p => p.AddAuthenticationSchemes(ApiKeyAuthenticationHandler.SchemeName).RequireAuthenticatedUser());
 
