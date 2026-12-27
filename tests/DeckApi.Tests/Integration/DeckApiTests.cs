@@ -674,22 +674,25 @@ public sealed class DeckApiTests(DeckApiFactory factory)
     }
 
     [Fact]
-    public async Task Cors_fails_closed_when_allow_origin_regex_is_empty()
+    public async Task Cors_is_open_without_a_regex_and_never_allows_credentials()
     {
+        // Production sets no regex: failing closed here would cut every browser client (altered.re, Altered Arena) at deployment.
         var client = factory.CreateClient();
-        foreach (var origin in new[] { "https://example.invalid", "null" })
+        foreach (var origin in new[] { "https://www.altered.re", "https://example.invalid" })
         {
             using var getReq = new HttpRequestMessage(HttpMethod.Get, "/api/formats");
             getReq.Headers.Add("Origin", origin);
             using var getRes = await client.SendAsync(getReq);
             getRes.EnsureSuccessStatusCode();
-            Assert.False(getRes.Headers.Contains("Access-Control-Allow-Origin"), $"GET must not reflect origin '{origin}'.");
+            Assert.Equal(origin, Assert.Single(getRes.Headers.GetValues("Access-Control-Allow-Origin")));
+            Assert.False(getRes.Headers.Contains("Access-Control-Allow-Credentials"));
 
             using var optReq = new HttpRequestMessage(HttpMethod.Options, "/api/formats");
             optReq.Headers.Add("Origin", origin);
             optReq.Headers.Add("Access-Control-Request-Method", "GET");
             using var optRes = await client.SendAsync(optReq);
-            Assert.False(optRes.Headers.Contains("Access-Control-Allow-Origin"), $"OPTIONS must not reflect origin '{origin}'.");
+            Assert.Equal(origin, Assert.Single(optRes.Headers.GetValues("Access-Control-Allow-Origin")));
+            Assert.False(optRes.Headers.Contains("Access-Control-Allow-Credentials"));
         }
     }
 }

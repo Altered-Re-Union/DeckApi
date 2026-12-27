@@ -184,6 +184,21 @@ public sealed class Wave4HardeningTests(DeckApiFactory factory)
             Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
         }
 
+        // Half of a surrogate pair, broken UTF-8 and a key given twice made the JSON reader throw: 400, not 500.
+        foreach (var bytes in new[]
+        {
+            Encoding.UTF8.GetBytes("{\"name\":\"a\\ud800b\",\"deckCards\":[]}"),
+            Encoding.UTF8.GetBytes("{\"\\ud800\":1}"),
+            [.. "{\"name\":\""u8, 0xFF, 0xFE, .. "\"}"u8],
+            Encoding.UTF8.GetBytes("{\"name\":\"a\",\"name\":\"b\",\"deckCards\":[]}"),
+            Encoding.UTF8.GetBytes("{\"name\":\"a\",\"deckCards\":[{\"cardReference\":\"x\",\"cardReference\":\"y\"}]}"),
+        })
+        {
+            using var content = new ByteArrayContent(bytes);
+            content.Headers.ContentType = new("application/json");
+            Assert.Equal(HttpStatusCode.BadRequest, (await owner.PostAsync("/api/decks", content)).StatusCode);
+        }
+
         // Escaped literal backslash + u0000 ("\\u0000") is NOT a null byte and remains allowed.
         using (var content = new StringContent("{\"name\":\"literal \\\\u0000 ok\",\"deckCards\":[]}", Encoding.UTF8, "application/json"))
         {

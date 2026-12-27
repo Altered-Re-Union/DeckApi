@@ -157,14 +157,13 @@ public class DeckCanonicalizerTests
     }
 
     [Theory]
-    [InlineData("https://example.invalid", null, false)]
-    [InlineData("https://example.invalid", "", false)]
-    [InlineData("https://example.invalid", "   ", false)]
-    [InlineData("null", ".*", false)]
-    [InlineData("NULL", "^.*$", false)]
+    [InlineData("https://example.invalid", null, true)]
+    [InlineData("https://example.invalid", "", true)]
+    [InlineData("https://example.invalid", "   ", true)]
+    [InlineData("null", @"^https://website\.altered\.local\.gd$", false)]
     [InlineData("https://website.altered.local.gd", @"^https://website\.altered\.local\.gd$", true)]
     [InlineData("https://example.invalid", @"^https://website\.altered\.local\.gd$", false)]
-    public void CorsOrigins_fails_closed_on_empty_regex_and_null_origin(string origin, string? regex, bool expected)
+    public void CorsOrigins_allows_any_origin_without_a_regex_and_only_the_matching_ones_with_one(string origin, string? regex, bool expected)
     {
         Assert.Equal(expected, CorsOrigins.IsAllowed(origin, regex));
     }

@@ -107,15 +107,7 @@ public static class AdminEndpoints
     /// </summary>
     private static async Task<IResult> SelectSeason(HttpContext http, FormatSeasonSelector selector, IFormatCatalog formats, CancellationToken ct)
     {
-        JsonObject? body;
-        try
-        {
-            body = await http.Request.ReadFromJsonAsync<JsonObject>(ct);
-        }
-        catch (System.Text.Json.JsonException)
-        {
-            body = null;
-        }
+        var body = await DeckEndpoints.ReadBody(http, ct);
         var id = body?["formatId"]?.GetValueKind() == System.Text.Json.JsonValueKind.String ? body["formatId"]!.GetValue<string>() : null;
         if (string.IsNullOrWhiteSpace(id)) return Problems.BadRequest("Body must be { \"formatId\": \"frontier_sNN\" }.");
 

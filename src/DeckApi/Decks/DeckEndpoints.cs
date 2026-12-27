@@ -252,11 +252,14 @@ public static class DeckEndpoints
         return Results.Json(new { hasUpvoted = toggled.HasUpvoted, upvoteCount = toggled.UpvoteCount });
     }
 
+    /// <summary>A key given twice is refused at parsing: <see cref="JsonObject"/> would throw on the first read of any key.</summary>
+    private static readonly System.Text.Json.JsonDocumentOptions BodyOptions = new() { AllowDuplicateProperties = false };
+
     internal static async Task<JsonObject?> ReadBody(HttpContext http, CancellationToken ct)
     {
         try
         {
-            return await JsonNode.ParseAsync(http.Request.Body, cancellationToken: ct) as JsonObject;
+            return await JsonNode.ParseAsync(http.Request.Body, documentOptions: BodyOptions, cancellationToken: ct) as JsonObject;
         }
         catch (System.Text.Json.JsonException)
         {

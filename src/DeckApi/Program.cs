@@ -131,10 +131,10 @@ public partial class Program;
 
 internal static class CorsOrigins
 {
-    /// <summary>Allow only origins matching <c>Cors:AllowOriginRegex</c>. Empty/missing config fails closed, and <c>null</c> origins are never reflected.</summary>
+    /// <summary>
+    /// Whether <c>Cors:AllowOriginRegex</c> lets the origin read the answers. Empty = any origin, as production runs: these
+    /// routes take a Bearer token or nothing and never allow credentials, so another site reads only what is public.
+    /// </summary>
     public static bool IsAllowed(string origin, string? regex) =>
-        !string.IsNullOrWhiteSpace(regex)
-        && !string.IsNullOrWhiteSpace(origin)
-        && !string.Equals(origin, "null", StringComparison.OrdinalIgnoreCase)
-        && System.Text.RegularExpressions.Regex.IsMatch(origin, regex);
+        string.IsNullOrWhiteSpace(regex) || System.Text.RegularExpressions.Regex.IsMatch(origin, regex);
 }
