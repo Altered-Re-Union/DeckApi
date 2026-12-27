@@ -58,6 +58,21 @@ public sealed class SealedServiceKeyTests(DeckApiFactory factory)
     }
 
     [Theory]
+    [InlineData("standard")]
+    [InlineData("")]
+    [InlineData(null)]
+    public async Task The_key_cannot_turn_a_sealed_deck_into_another_format(string? format)
+    {
+        var player = BgaPlayer("user-key-reformat");
+        var id = await CreatedId(await player.PostAsJsonAsync("/api/decks", Body("Mine")));
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await player.PatchAsJsonAsync($"/api/decks/{id}", new { format })).StatusCode);
+
+        using var scope = factory.Services.CreateScope();
+        Assert.Equal("sealed", (await scope.ServiceProvider.GetRequiredService<DeckDbContext>().Decks.AsNoTracking().FirstAsync(d => d.Id == id)).Format);
+    }
+
+    [Theory]
     [InlineData(null)]
     [InlineData("")]
     [InlineData("not-the-key")]

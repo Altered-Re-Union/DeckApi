@@ -60,6 +60,7 @@ public sealed class DeckService(DeckDbContext db, DeckValidationService validati
         if (request.DeckCards.HasValue && request.DeckCards.Value.Count == 0 && current.Count > 0)
             return WriteResult.Invalid([new("deckCards", "deckCards cannot be empty. Send at least one card or omit the field.")]);
 
+        // Also what keeps ApiKeys:AlteredDraft to sealed decks on PATCH: the endpoint only checks the current format.
         var newFormat = request.Format.HasValue ? request.Format.Value?.Code : deck.Format;
         if (newFormat != deck.Format && (deck.Format == SealedDecks.Format || newFormat == SealedDecks.Format))
             return WriteResult.Invalid([new("format", "Cannot change the format of a sealed deck.")]);
