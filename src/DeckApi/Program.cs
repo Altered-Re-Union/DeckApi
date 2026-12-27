@@ -1,3 +1,4 @@
+using DeckApi;
 using DeckApi.Admin;
 using DeckApi.Auth;
 using DeckApi.Cards;
@@ -115,6 +116,7 @@ app.UseExceptionHandler();
 app.UseCors();
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseMiddleware<NullByteRejectionMiddleware>();
 
 app.MapGet("/healthz", (ICardCatalog catalog) => Results.Json(new { status = "ok", cardCatalogLoaded = catalog.IsLoaded, cardCatalogLoadedAt = catalog.LoadedAt }));
 app.MapPublicDeckEndpoints();

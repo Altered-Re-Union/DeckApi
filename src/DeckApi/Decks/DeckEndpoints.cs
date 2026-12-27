@@ -86,8 +86,10 @@ public static class DeckEndpoints
         var (deck, isService, refused) = await ReadAsync(id, http, db, service, sync, config, "ApiKeys:Bga", includeDetails: true, ct);
         if (deck is null) return refused!;
 
-        // No view counted for a service.
-        if (deck.IsPublic && !isService)
+        // No view counted for a service or when the caller explicitly opts out (e.g. SSR OG fetches via ?trackView=false).
+        var skipViewCount = Single(http.Request.Query["trackView"]) is { } tv
+            && (tv.Equals("false", StringComparison.OrdinalIgnoreCase) || tv == "0");
+        if (deck.IsPublic && !isService && !skipViewCount)
         {
             await db.Decks.Where(d => d.Id == deck.Id).ExecuteUpdateAsync(s => s.SetProperty(d => d.ViewCount, d => d.ViewCount + 1), ct);
             deck.ViewCount++;
@@ -168,7 +170,7 @@ public static class DeckEndpoints
         if (violations.Count > 0) return Problems.Validation(violations);
 
         var result = await service.CreateAsync(user, request, Caller(http, user), ct);
-        if (result.Deck is null) return Problems.Validation(result.Violations);
+        if (result.Deck is null) return WriteError(result);
         return Results.Json(presenter.Render(result.Deck, Single(http.Request.Query["locale"])), statusCode: 201);
     }
 
@@ -185,9 +187,16 @@ public static class DeckEndpoints
         if (violations.Count > 0) return Problems.Validation(violations);
 
         var result = await service.UpdateAsync(deck, request, Caller(http, user), ct);
-        if (result.Deck is null) return Problems.Validation(result.Violations);
+        if (result.Deck is null) return WriteError(result);
         return Results.Json(presenter.Render(result.Deck, Single(http.Request.Query["locale"])));
     }
+
+    private static IResult WriteError(WriteResult result) => result.Status switch
+    {
+        StatusCodes.Status404NotFound => Problems.NotFound(),
+        StatusCodes.Status409Conflict => Problems.Error(StatusCodes.Status409Conflict, "The deck was modified concurrently. Please retry."),
+        _ => Problems.Validation(result.Violations),
+    };
 
     private static async Task<IResult> Delete(Guid id, HttpContext http, DeckDbContext db, DeckService service, CancellationToken ct)
     {
@@ -195,42 +204,52 @@ public static class DeckEndpoints
         var deck = await db.Decks.FirstOrDefaultAsync(d => d.Id == id || d.LegacyId == id, ct);
         if (deck is null) return Problems.NotFound();
         if (deck.UserId != user.Id || deck.Source == DeckSource.Tournament) return Problems.Forbidden();
-        await service.DeleteAsync(deck, Caller(http, user), ct);
-        return Results.NoContent();
+        var deleted = await service.DeleteAsync(deck, Caller(http, user), ct);
+        return deleted ? Results.NoContent() : Problems.NotFound();
     }
 
     /// <summary>POST /api/decks/{id}/upvote — toggles the caller's upvote on a public deck.</summary>
     private static async Task<IResult> ToggleUpvote(Guid id, HttpContext http, DeckDbContext db, TimeProvider clock, CancellationToken ct)
     {
         var user = http.CurrentUser()!;
-        var deck = await db.Decks.AsNoTracking().FirstOrDefaultAsync(d => (d.Id == id || d.LegacyId == id) && d.IsPublic, ct);
-        if (deck is null) return Problems.NotFound();
-
-        var removed = await db.DeckUpvotes.Where(u => u.DeckId == deck.Id && u.UserId == user.Id).ExecuteDeleteAsync(ct);
-        bool hasUpvoted;
-        if (removed > 0)
+        var strategy = db.Database.CreateExecutionStrategy();
+        var outcome = await strategy.ExecuteAsync(async () =>
         {
-            await db.Decks.Where(d => d.Id == deck.Id)
-                .ExecuteUpdateAsync(s => s.SetProperty(d => d.UpvoteCount, d => d.UpvoteCount > 0 ? d.UpvoteCount - 1 : 0), ct);
-            hasUpvoted = false;
-        }
-        else
-        {
-            db.DeckUpvotes.Add(new DeckUpvote { DeckId = deck.Id, UserId = user.Id, CreatedAt = clock.GetUtcNow() });
-            try
-            {
-                await db.SaveChangesAsync(ct);
-                await db.Decks.Where(d => d.Id == deck.Id).ExecuteUpdateAsync(s => s.SetProperty(d => d.UpvoteCount, d => d.UpvoteCount + 1), ct);
-            }
-            catch (DbUpdateException)
-            {
-                // Double click: the concurrent request already upvoted.
-            }
-            hasUpvoted = true;
-        }
+            db.ChangeTracker.Clear();
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
 
-        var count = await db.Decks.Where(d => d.Id == deck.Id).Select(d => d.UpvoteCount).FirstAsync(ct);
-        return Results.Json(new { hasUpvoted, upvoteCount = count });
+            // Row-lock the public deck so concurrent toggles (same or different users) and concurrent
+            // DELETE / isPublic=false updates serialize cleanly with consistent (hasUpvoted, upvoteCount).
+            var locked = await db.Decks
+                .FromSqlInterpolated($"SELECT * FROM decks WHERE (id = {id} OR legacy_id = {id}) AND is_public = true FOR UPDATE")
+                .FirstOrDefaultAsync(ct);
+            if (locked is null)
+                return ((bool HasUpvoted, int UpvoteCount)?)null;
+
+            var removed = await db.DeckUpvotes
+                .Where(u => u.DeckId == locked.Id && u.UserId == user.Id)
+                .ExecuteDeleteAsync(ct);
+
+            bool hasUpvoted;
+            if (removed > 0)
+            {
+                locked.UpvoteCount = Math.Max(0, locked.UpvoteCount - 1);
+                hasUpvoted = false;
+            }
+            else
+            {
+                db.DeckUpvotes.Add(new DeckUpvote { DeckId = locked.Id, UserId = user.Id, CreatedAt = clock.GetUtcNow() });
+                locked.UpvoteCount++;
+                hasUpvoted = true;
+            }
+
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+            return (hasUpvoted, locked.UpvoteCount);
+        });
+
+        if (outcome is not { } toggled) return Problems.NotFound();
+        return Results.Json(new { hasUpvoted = toggled.HasUpvoted, upvoteCount = toggled.UpvoteCount });
     }
 
     internal static async Task<JsonObject?> ReadBody(HttpContext http, CancellationToken ct)

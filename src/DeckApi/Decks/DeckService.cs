@@ -4,6 +4,7 @@ using DeckApi.Formats;
 using DeckApi.Legacy;
 using DeckApi.Validation;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace DeckApi.Decks;
 
@@ -114,11 +115,26 @@ public sealed class DeckService(DeckDbContext db, DeckValidationService validati
         return await SaveAsync(deck, 200, ct);
     }
 
-    public async Task DeleteAsync(Deck deck, CallerIdentity caller, CancellationToken ct)
+    public async Task<bool> DeleteAsync(Deck deck, CallerIdentity caller, CancellationToken ct)
     {
         if (caller.BearerToken is { } token) await legacy.PushDeleteAsync(deck, token, ct);
         db.Decks.Remove(deck);
-        await db.SaveChangesAsync(ct);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+            return true;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            db.ChangeTracker.Clear();
+            return false;
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException
+            { SqlState: "23505", ConstraintName: "pk_legacy_pending_deletes" })
+        {
+            db.ChangeTracker.Clear();
+            return false;
+        }
     }
 
     /// <summary>
@@ -144,7 +160,14 @@ public sealed class DeckService(DeckDbContext db, DeckValidationService validati
 
         foreach (var deck in pending)
             await validation.RevalidateAsync(deck, caller, ct);
-        await db.SaveChangesAsync(ct);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            db.ChangeTracker.Clear();
+        }
     }
 
     private async Task<List<InputViolation>> CheckAsync(Guid deckId, string? alteredId, AltArtOverrides? overrides, IReadOnlyList<DeckLine> lines)
@@ -163,8 +186,16 @@ public sealed class DeckService(DeckDbContext db, DeckValidationService validati
         {
             await db.SaveChangesAsync(ct);
         }
-        catch (DbUpdateException) when (deck.AlteredId is not null)
+        catch (DbUpdateConcurrencyException)
         {
+            db.ChangeTracker.Clear();
+            var exists = await db.Decks.AsNoTracking().AnyAsync(d => d.Id == deck.Id, ct);
+            return new WriteResult(null, [], exists ? StatusCodes.Status409Conflict : StatusCodes.Status404NotFound);
+        }
+        catch (DbUpdateException ex) when (deck.AlteredId is not null
+            && ex.InnerException is PostgresException { SqlState: "23505", ConstraintName: "ix_decks_altered_id" })
+        {
+            db.ChangeTracker.Clear();
             return WriteResult.Invalid([new("alteredId", "This deck already exists.")]);
         }
         return new WriteResult(deck, [], status);
