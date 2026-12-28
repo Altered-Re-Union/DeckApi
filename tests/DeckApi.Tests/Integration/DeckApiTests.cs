@@ -530,6 +530,57 @@ public sealed class DeckApiTests(DeckApiFactory factory)
     }
 
     [Fact]
+    public async Task A_deck_the_old_api_cannot_serve_is_not_asked_for_on_every_listing()
+    {
+        var client = factory.ClientFor("user-broken-pull");
+        var owner = DeckApiFactory.BearerOf(client);
+        var cards = TestCards.StandardAxDeck().Select(l => (l.Reference, l.Quantity)).ToArray();
+        var broken = factory.Legacy.Seed(owner, "Broken there", cards);
+        factory.Legacy.Broken[broken.Id] = true;
+        int Asked() { lock (factory.Legacy.Calls) return factory.Legacy.Calls.Count(c => c == $"GET /api/decks/{broken.Id}"); }
+
+        for (var i = 0; i < 3; i++) await client.GetAsync("/api/decks");
+        Assert.Equal(1, Asked());
+
+        // The other decks are still imported, and the broken one as soon as it changes there.
+        factory.Legacy.Seed(owner, "Fine there", cards);
+        Assert.Contains(await JsonArr(await client.GetAsync("/api/decks")), d => d!["name"]!.GetValue<string>() == "Fine there");
+        factory.Legacy.Broken.TryRemove(broken.Id, out _);
+        broken.UpdatedAt = DateTimeOffset.UtcNow.AddSeconds(5);
+        Assert.Contains(await JsonArr(await client.GetAsync("/api/decks")), d => d!["name"]!.GetValue<string>() == "Broken there");
+    }
+
+    [Fact]
+    public async Task A_deck_the_old_api_refuses_is_not_sent_on_every_listing()
+    {
+        var client = factory.ClientFor("user-broken-push");
+        var owner = DeckApiFactory.BearerOf(client);
+        factory.Legacy.RefusesCreation[owner] = true;
+        Assert.Equal(HttpStatusCode.Created, (await client.PostAsJsonAsync("/api/decks", DeckBody("Refused there", TestCards.StandardAxDeck()))).StatusCode);
+        await client.GetAsync("/api/decks"); // the retry of the next sync
+        int before, after;
+        lock (factory.Legacy.Calls) before = factory.Legacy.Calls.Count;
+        await client.GetAsync("/api/decks");
+        lock (factory.Legacy.Calls) after = factory.Legacy.Calls.Count;
+        Assert.Equal(before + 1, after); // the listing alone
+    }
+
+    [Fact]
+    public async Task A_deleted_deck_the_old_api_does_not_delete_never_comes_back()
+    {
+        var client = factory.ClientFor("user-broken-delete");
+        var owner = DeckApiFactory.BearerOf(client);
+        var seeded = factory.Legacy.Seed(owner, "Deleted here", TestCards.StandardAxDeck().Select(l => (l.Reference, l.Quantity)).ToArray());
+        Assert.Single(await JsonArr(await client.GetAsync("/api/decks")));
+
+        // Its delete fails, but it is served: the listing must not import it again.
+        factory.Legacy.KeepsDeleted[seeded.Id] = true;
+        Assert.Equal(HttpStatusCode.NoContent, (await client.DeleteAsync($"/api/decks/{seeded.Id}")).StatusCode);
+        for (var i = 0; i < 2; i++) Assert.Empty(await JsonArr(await client.GetAsync("/api/decks")));
+        Assert.True(factory.Legacy.Decks.ContainsKey(seeded.Id));
+    }
+
+    [Fact]
     public async Task Old_api_down_does_not_block_writes_and_is_caught_up_later()
     {
         var client = factory.ClientFor("user-down");

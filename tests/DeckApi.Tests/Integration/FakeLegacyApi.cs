@@ -27,6 +27,12 @@ public sealed class FakeLegacyApi : IAsyncDisposable
     private readonly WebApplication _app;
     public ConcurrentDictionary<Guid, StoredDeck> Decks { get; } = new();
     public bool Down { get; set; }
+    /// <summary>Decks the API lists, but answers a 500 for (the real one does when the cards API refuses its cards).</summary>
+    public ConcurrentDictionary<Guid, bool> Broken { get; } = new();
+    /// <summary>Decks the API serves, but answers a 500 to the deletion of.</summary>
+    public ConcurrentDictionary<Guid, bool> KeepsDeleted { get; } = new();
+    /// <summary>Owners whose new decks are refused with a 500.</summary>
+    public ConcurrentDictionary<string, bool> RefusesCreation { get; } = new();
     public string BaseUrl { get; private set; } = "";
     public List<string> Calls { get; } = [];
 
@@ -45,9 +51,11 @@ public sealed class FakeLegacyApi : IAsyncDisposable
         _app.MapGet("/api/decks", (HttpContext ctx) =>
             Results.Json(new JsonArray(Decks.Values.Where(d => d.Owner == Owner(ctx)).Select(d => (JsonNode)Render(d, false)).ToArray())));
         _app.MapGet("/api/decks/{id:guid}", (Guid id, HttpContext ctx) =>
+            Broken.ContainsKey(id) ? Results.StatusCode(500) :
             Decks.TryGetValue(id, out var d) && d.Owner == Owner(ctx) ? Results.Json(Render(d, true)) : Results.NotFound());
         _app.MapPost("/api/decks", async (HttpContext ctx) =>
         {
+            if (RefusesCreation.ContainsKey(Owner(ctx))) return Results.StatusCode(500);
             var body = (JsonObject)(await JsonNode.ParseAsync(ctx.Request.Body))!;
             var deck = new StoredDeck { Owner = Owner(ctx), Body = body, CreatedAt = DateTimeOffset.UtcNow };
             Decks[deck.Id] = deck;
@@ -62,6 +70,7 @@ public sealed class FakeLegacyApi : IAsyncDisposable
             return Results.Json(Render(deck, false));
         });
         _app.MapDelete("/api/decks/{id:guid}", (Guid id, HttpContext ctx) =>
+            KeepsDeleted.ContainsKey(id) ? Results.StatusCode(500) :
             Decks.TryRemove(id, out _) ? Results.NoContent() : Results.NotFound());
     }
 

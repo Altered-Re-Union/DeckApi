@@ -4,6 +4,7 @@ using DeckApi.Decks;
 using DeckApi.Formats;
 using DeckApi.Validation;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace DeckApi.Legacy;
 
@@ -20,6 +21,8 @@ namespace DeckApi.Legacy;
 /// modified on the old API since the last watermark are imported/updated; decks missing there are
 /// archived here (never deleted), and restored if they show up again; pending local changes are pushed.</item>
 /// </list>
+/// A single deck the old API answers an error for, while it lists the others, is left alone for
+/// <c>Legacy:FailedDeckRetrySeconds</c> (or until it changes): the sync runs before every listing.
 /// A deck first seen on the old API keeps its id here (<c>Id = LegacyId</c>) unless that id is taken.
 /// Upvotes and view counts are not synchronised.
 /// </summary>
@@ -31,9 +34,21 @@ public sealed class LegacySyncService(
     ICardCatalog catalog,
     TimeProvider clock,
     IConfiguration config,
+    IMemoryCache cache,
     ILogger<LegacySyncService> logger)
 {
     private int MaxPullsPerSync => config.GetValue("Legacy:MaxPullsPerSync", 50);
+    private TimeSpan FailedDeckRetry => TimeSpan.FromSeconds(config.GetValue("Legacy:FailedDeckRetrySeconds", 300));
+
+    /// <summary>This version (<paramref name="Stamp"/>) of a deck the old API failed to serve, to store or to delete.</summary>
+    private sealed record FailedDeck(Guid Id, DateTimeOffset Stamp, HttpMethod Call);
+
+    private bool FailedRecently(FailedDeck failed) => cache.TryGetValue(failed, out _);
+
+    private void RememberFailure(FailedDeck failed)
+    {
+        if (FailedDeckRetry > TimeSpan.Zero) cache.Set(failed, true, FailedDeckRetry);
+    }
 
     public bool Enabled => legacy.Enabled;
 
@@ -125,9 +140,17 @@ public sealed class LegacySyncService(
         var pendingDeletes = await db.LegacyPendingDeletes.Where(p => p.UserId == user.Id).ToListAsync(ct);
         foreach (var pending in pendingDeletes)
         {
-            var status = remote.ContainsKey(pending.LegacyId) ? await legacy.DeleteAsync(pending.LegacyId, token, ct) : LegacyCallStatus.NotFound;
-            if (status == LegacyCallStatus.Failed) continue;
-            remote.Remove(pending.LegacyId);
+            // Off the listing even when the old API still has it: a deck the user deleted must not be imported again.
+            if (remote.Remove(pending.LegacyId))
+            {
+                var delete = new FailedDeck(pending.LegacyId, pending.CreatedAt, HttpMethod.Delete);
+                if (FailedRecently(delete)) continue;
+                if (await legacy.DeleteAsync(pending.LegacyId, token, ct) == LegacyCallStatus.Failed)
+                {
+                    RememberFailure(delete);
+                    continue;
+                }
+            }
             db.LegacyPendingDeletes.Remove(pending);
         }
 
@@ -148,9 +171,13 @@ public sealed class LegacySyncService(
             if (deck is not null && deck.LegacyUpdatedAt is { } seen && remoteDeck.Stamp <= seen) continue;
             // Both sides changed: last writer wins.
             if (deck is { LegacySyncPending: true } && deck.UpdatedAt >= remoteDeck.Stamp) continue;
+            // Before the limit: decks that fail every time must not keep the older ones from being imported.
+            var pull = new FailedDeck(remoteDeck.Id, remoteDeck.Stamp, HttpMethod.Get);
+            if (FailedRecently(pull)) continue;
             if (pulls++ >= MaxPullsPerSync) break;
 
             var detail = await legacy.GetAsync(remoteDeck.Id, token, ct);
+            if (detail.Status == LegacyCallStatus.Failed) RememberFailure(pull);
             if (!detail.Ok || detail.Value is null) continue;
             await ApplyRemoteAsync(user, deck, detail.Value, caller, ct);
         }
@@ -169,7 +196,12 @@ public sealed class LegacySyncService(
 
         // 5. Local changes made while the old API was down.
         foreach (var deck in local.Where(d => d.LegacySyncPending))
+        {
+            var push = new FailedDeck(deck.Id, deck.UpdatedAt ?? deck.CreatedAt, HttpMethod.Put);
+            if (FailedRecently(push)) continue;
             await PushUpdateAsync(deck, DeckContent.Read(deck), token, ct);
+            if (deck.LegacySyncPending) RememberFailure(push);
+        }
 
         try
         {
