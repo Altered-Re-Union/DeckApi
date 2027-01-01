@@ -33,7 +33,7 @@ public sealed class ApiKeyAuthenticationHandler(
 
     public static bool Matches(string? presented, string? configured)
     {
-        if (string.IsNullOrEmpty(presented) || string.IsNullOrEmpty(configured)) return false;
+        if (string.IsNullOrEmpty(presented) || string.IsNullOrWhiteSpace(configured)) return false;
         return CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(presented), Encoding.UTF8.GetBytes(configured));
     }
 }

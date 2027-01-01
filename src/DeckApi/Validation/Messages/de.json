@@ -17,7 +17,7 @@
   "deck.uniques.heroLimit": "Der Held „{card}“ erlaubt maximal {max} einzigartige Karten ({count} gefunden).",
   "deck.rares.tooMany": "Dieses Format erlaubt maximal {max} seltene Karten ({count} gefunden).",
   "deck.exalted.tooMany": "Dieses Format erlaubt maximal {max} erhabene Karten ({count} gefunden).",
-  "card.unique.notInAllowlist": "Die einzigartige Karte „{card}“ ist im Format {format} nicht erlaubt.",
+  "card.unique.notInAllowlist": "Die einzigartige Karte „{card}“{cardRef} ist im Format {format} nicht erlaubt.",
   "sealed.pool.unavailable": "Dein Sealed-Pool konnte nicht überprüft werden (kein aktives Turnier oder altered-draft nicht erreichbar) – das Deck kann derzeit nicht validiert werden.",
   "sealed.pool.missing": "Die Karte „{card}“ ist nicht in deinem Sealed-Pool.",
   "sealed.pool.exceeded": "Karte „{card}“: nur {pool} in deinem Pool, das Deck enthält {count}."

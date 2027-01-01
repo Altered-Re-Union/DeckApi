@@ -85,7 +85,10 @@ public static class PublicDeckEndpoints
 
         var total = await query.CountAsync(ct);
         var ordered = ApplyOrder(query, http.Request.Query);
-        var decks = await ordered.Include(d => d.User).Include(d => d.TournamentResults).AsSplitQuery().Skip((page - 1) * perPage).Take(perPage).ToListAsync(ct);
+        var offset = (long)(page - 1) * perPage;
+        var decks = offset > int.MaxValue || offset >= total
+            ? []
+            : await ordered.Include(d => d.User).Include(d => d.TournamentResults).AsSplitQuery().Skip((int)offset).Take(perPage).ToListAsync(ct);
 
         var upvoted = new HashSet<Guid>();
         if (http.CurrentUser() is { } user && decks.Count > 0)

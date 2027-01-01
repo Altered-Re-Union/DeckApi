@@ -17,6 +17,7 @@ public static class Problems
     public static IResult NotFound() => Error(404, "Not Found");
     public static IResult Unauthorized() => Error(401, "Full authentication is required to access this resource.");
     public static IResult Forbidden() => Error(403, "Access Denied.");
+    public static IResult Unavailable(string detail) => Error(503, detail);
     public static IResult BadRequest(string detail) => Error(400, detail);
 
     public static IResult Error(int status, string detail) =>

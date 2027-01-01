@@ -1,3 +1,4 @@
+using DeckApi;
 using DeckApi.Admin;
 using DeckApi.Auth;
 using DeckApi.Cards;
@@ -87,6 +88,7 @@ if (!isImport && config["GameApi:BaseUrl"] is { Length: > 0 } && config.GetValue
 
 builder.Services.AddScoped<DeckService>();
 builder.Services.AddScoped<DeckPresenter>();
+builder.Services.AddScoped<GameDeckPresenter>();
 builder.Services.AddScoped<LegacyImporter>();
 
 builder.Services.AddDeckApiAuth(config, builder.Environment);
@@ -114,6 +116,7 @@ app.UseExceptionHandler();
 app.UseCors();
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseMiddleware<NullByteRejectionMiddleware>();
 
 app.MapGet("/healthz", (ICardCatalog catalog) => Results.Json(new { status = "ok", cardCatalogLoaded = catalog.IsLoaded, cardCatalogLoadedAt = catalog.LoadedAt }));
 app.MapPublicDeckEndpoints();
@@ -128,7 +131,10 @@ public partial class Program;
 
 internal static class CorsOrigins
 {
-    /// <summary>Same semantics as the old API's <c>CORS_ALLOW_ORIGIN</c> regex. Empty = any origin.</summary>
+    /// <summary>
+    /// Whether <c>Cors:AllowOriginRegex</c> lets the origin read the answers. Empty = any origin, as production runs: these
+    /// routes take a Bearer token or nothing and never allow credentials, so another site reads only what is public.
+    /// </summary>
     public static bool IsAllowed(string origin, string? regex) =>
-        string.IsNullOrEmpty(regex) || System.Text.RegularExpressions.Regex.IsMatch(origin, regex);
+        string.IsNullOrWhiteSpace(regex) || System.Text.RegularExpressions.Regex.IsMatch(origin, regex);
 }

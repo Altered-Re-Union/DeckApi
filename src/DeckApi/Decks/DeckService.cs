@@ -4,6 +4,7 @@ using DeckApi.Formats;
 using DeckApi.Legacy;
 using DeckApi.Validation;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace DeckApi.Decks;
 
@@ -23,10 +24,19 @@ public sealed class DeckService(DeckDbContext db, DeckValidationService validati
 
     public async Task<WriteResult> CreateAsync(User user, DeckWriteRequest request, CallerIdentity caller, CancellationToken ct)
     {
-        var canonical = DeckCanonicalizer.Canonicalize(
-            request.DeckCards.HasValue ? request.DeckCards.Value : [],
-            request.AltArtOverrides.HasValue ? request.AltArtOverrides.Value : null,
-            tokens: null, catalog);
+        var rawLines = request.DeckCards.HasValue ? request.DeckCards.Value : [];
+        var explicitOverrides = request.AltArtOverrides.HasValue ? request.AltArtOverrides.Value : null;
+        var alteredId = request.AlteredId.HasValue ? request.AlteredId.Value : null;
+
+        // Validate explicit overrides BEFORE Canonicalize drops unknown keys or clamps over-quantity counts.
+        var violations = await CheckAsync(
+            deckId: Guid.Empty,
+            alteredId,
+            explicitOverrides,
+            DeckCanonicalizer.CanonicalLines(rawLines, catalog));
+        if (violations.Count > 0) return WriteResult.Invalid(violations);
+
+        var canonical = DeckCanonicalizer.Canonicalize(rawLines, explicitOverrides, tokens: null, catalog);
         var lines = canonical.Lines;
         var deck = new Deck
         {
@@ -36,15 +46,12 @@ public sealed class DeckService(DeckDbContext db, DeckValidationService validati
             Format = request.Format.HasValue ? request.Format.Value?.Code : null,
             IsPublic = request.IsPublic.HasValue && request.IsPublic.Value,
             IsDraft = request.IsDraft.HasValue && request.IsDraft.Value,
-            AlteredId = request.AlteredId.HasValue ? request.AlteredId.Value : null,
+            AlteredId = alteredId,
             AltArtOverrides = canonical.Overrides,
             Compressed = "",
             CreatedAt = Now(),
         };
         SealedDecks.KeepArchived(deck);
-
-        var violations = await CheckAsync(deck, lines);
-        if (violations.Count > 0) return WriteResult.Invalid(violations);
 
         await validation.ApplyAsync(deck, lines, caller, ct);
         if (caller.BearerToken is { } token) await legacy.PushCreateAsync(deck, lines, token, ct);
@@ -63,6 +70,15 @@ public sealed class DeckService(DeckDbContext db, DeckValidationService validati
         var newFormat = request.Format.HasValue ? request.Format.Value?.Code : deck.Format;
         if (newFormat != deck.Format && (deck.Format == SealedDecks.Format || newFormat == SealedDecks.Format))
             return WriteResult.Invalid([new("format", "Cannot change the format of a sealed deck.")]);
+
+        // Validate explicit overrides BEFORE Canonicalize drops unknown keys or clamps over-quantity counts.
+        var targetCanonicalLines = request.DeckCards.HasValue
+            ? DeckCanonicalizer.CanonicalLines(request.DeckCards.Value, catalog)
+            : current;
+        var explicitOverrides = request.AltArtOverrides.HasValue ? request.AltArtOverrides.Value : null;
+        var targetAlteredId = request.AlteredId.HasValue ? request.AlteredId.Value : deck.AlteredId;
+        var violations = await CheckAsync(deck.Id, targetAlteredId, explicitOverrides, targetCanonicalLines);
+        if (violations.Count > 0) return WriteResult.Invalid(violations);
 
         if (request.Name.HasValue) deck.Name = request.Name.Value;
         if (request.Description.HasValue) deck.Description = request.Description.Value;
@@ -92,9 +108,6 @@ public sealed class DeckService(DeckDbContext db, DeckValidationService validati
             deck.AltArtOverrides = canonical.Overrides;
         }
 
-        var violations = await CheckAsync(deck, lines);
-        if (violations.Count > 0) return WriteResult.Invalid(violations);
-
         await validation.ApplyAsync(deck, lines, caller, ct);
         if (caller.BearerToken is { } token) await legacy.PushUpdateAsync(deck, lines, token, ct);
         else deck.LegacySyncPending = legacy.Enabled;
@@ -102,11 +115,26 @@ public sealed class DeckService(DeckDbContext db, DeckValidationService validati
         return await SaveAsync(deck, 200, ct);
     }
 
-    public async Task DeleteAsync(Deck deck, CallerIdentity caller, CancellationToken ct)
+    public async Task<bool> DeleteAsync(Deck deck, CallerIdentity caller, CancellationToken ct)
     {
         if (caller.BearerToken is { } token) await legacy.PushDeleteAsync(deck, token, ct);
         db.Decks.Remove(deck);
-        await db.SaveChangesAsync(ct);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+            return true;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            db.ChangeTracker.Clear();
+            return false;
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException
+            { SqlState: "23505", ConstraintName: "pk_legacy_pending_deletes" })
+        {
+            db.ChangeTracker.Clear();
+            return false;
+        }
     }
 
     /// <summary>
@@ -132,15 +160,22 @@ public sealed class DeckService(DeckDbContext db, DeckValidationService validati
 
         foreach (var deck in pending)
             await validation.RevalidateAsync(deck, caller, ct);
-        await db.SaveChangesAsync(ct);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            db.ChangeTracker.Clear();
+        }
     }
 
-    private async Task<List<InputViolation>> CheckAsync(Deck deck, List<DeckLine> lines)
+    private async Task<List<InputViolation>> CheckAsync(Guid deckId, string? alteredId, AltArtOverrides? overrides, IReadOnlyList<DeckLine> lines)
     {
         var violations = new List<InputViolation>();
-        if (deck.AltArtOverrides is { } overrides)
-            violations.AddRange(AltArtOverridesRules.Validate(overrides, lines));
-        if (deck.AlteredId is { } alteredId && await db.Decks.AnyAsync(d => d.AlteredId == alteredId && d.Id != deck.Id))
+        if (overrides is not null)
+            violations.AddRange(AltArtOverridesRules.Validate(overrides, lines, catalog));
+        if (alteredId is not null && await db.Decks.AnyAsync(d => d.AlteredId == alteredId && d.Id != deckId))
             violations.Add(new("alteredId", "This deck already exists."));
         return violations;
     }
@@ -151,8 +186,16 @@ public sealed class DeckService(DeckDbContext db, DeckValidationService validati
         {
             await db.SaveChangesAsync(ct);
         }
-        catch (DbUpdateException) when (deck.AlteredId is not null)
+        catch (DbUpdateConcurrencyException)
         {
+            db.ChangeTracker.Clear();
+            var exists = await db.Decks.AsNoTracking().AnyAsync(d => d.Id == deck.Id, ct);
+            return new WriteResult(null, [], exists ? StatusCodes.Status409Conflict : StatusCodes.Status404NotFound);
+        }
+        catch (DbUpdateException ex) when (deck.AlteredId is not null
+            && ex.InnerException is PostgresException { SqlState: "23505", ConstraintName: "ix_decks_altered_id" })
+        {
+            db.ChangeTracker.Clear();
             return WriteResult.Invalid([new("alteredId", "This deck already exists.")]);
         }
         return new WriteResult(deck, [], status);

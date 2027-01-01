@@ -89,7 +89,30 @@ public class DeckValidatorTests
         Assert.Contains(ValidationCodes.CardSuspended, codes);
 
         // Sandbox allows suspended cards and has no faction rule.
-        Assert.DoesNotContain(ValidationCodes.CardSuspended, Codes(Validate("sandbox", deck)));
+        var sandbox = Validate("sandbox", deck);
+        Assert.DoesNotContain(ValidationCodes.CardSuspended, Codes(sandbox));
+        Assert.Equal(["hero", "deckSize", "sets", "cards"], sandbox.Detail.Select(d => d.Rule));
+    }
+
+    [Fact]
+    public void Sandbox_test_and_sealed_omit_unconstrained_rules_from_legality_detail()
+    {
+        var multiFaction = TestCards.StandardAxDeck();
+        multiFaction[1] = multiFaction[1] with { Quantity = 2 };
+        multiFaction.Add(new("ALT_CORE_B_BR_06_C", 1)); // different faction + suspended
+
+        foreach (var format in new[] { "sandbox", "test" })
+        {
+            var result = Validate(format, multiFaction);
+            Assert.True(result.Legal);
+            Assert.Equal(["hero", "deckSize", "sets", "cards"], result.Detail.Select(d => d.Rule));
+        }
+
+        var sealedDeck = TestCards.StandardAxDeck().Take(11).ToList();
+        var pool = sealedDeck.ToDictionary(l => l.Reference, l => l.Quantity);
+        var sealedResult = Validate("sealed", sealedDeck, pool);
+        Assert.True(sealedResult.Legal);
+        Assert.Equal(["hero", "deckSize", "faction", "cards", "pool"], sealedResult.Detail.Select(d => d.Rule));
     }
 
     [Fact]
@@ -148,6 +171,39 @@ public class DeckValidatorTests
     }
 
     [Fact]
+    public void Singleton_without_hero_uses_baseline_min_hero_unique_limit()
+    {
+        // 0 heroes + 1 unique: hero fails, uniqueQuantity passes (baseline min hero limit = 3, matching website format-rules.ts).
+        var oneUnique = new List<DeckLine>
+        {
+            new("ALT_CORE_B_AX_04_U_1", 1),
+            new("ALT_CORE_B_AX_04_C", 1),
+        };
+        var res1 = Validate("singleton", oneUnique);
+        Assert.False(res1.Detail.Single(d => d.Rule == "hero").Ok);
+        Assert.True(res1.Detail.Single(d => d.Rule == "uniqueQuantity").Ok);
+        Assert.DoesNotContain(ValidationCodes.UniquesTooMany, Codes(res1));
+
+        // 0 heroes + 3 uniques: still within baseline limit 3.
+        var threeUniques = new List<DeckLine>
+        {
+            new("ALT_CORE_B_AX_04_U_1", 1),
+            new("ALT_CORE_B_AX_04_U_2", 1),
+            new("ALT_CORE_B_AX_04_U_3", 1),
+        };
+        var res3 = Validate("singleton", threeUniques);
+        Assert.True(res3.Detail.Single(d => d.Rule == "uniqueQuantity").Ok);
+
+        // 0 heroes + 4 uniques: exceeds baseline limit 3 -> deck.uniques.tooMany with max=3.
+        var fourUniques = new List<DeckLine>(threeUniques) { new("ALT_CORE_B_AX_04_U_4", 1) };
+        var res4 = Validate("singleton", fourUniques);
+        Assert.False(res4.Detail.Single(d => d.Rule == "uniqueQuantity").Ok);
+        var err = Assert.Single(res4.Errors, e => e.Code == ValidationCodes.UniquesTooMany);
+        Assert.Equal("3", err.Params!["max"]);
+        Assert.Equal("4", err.Params["count"]);
+    }
+
+    [Fact]
     public void Sealed_pool_membership_and_fail_closed()
     {
         var deck = TestCards.StandardAxDeck().Take(11).ToList(); // hero + 30 cards
@@ -195,5 +251,30 @@ public class ValidationMessagesTests
         var catalog = TestCards.LoadedCatalog();
         var errors = Messages.Translate([new ValidationError(ValidationCodes.CardSuspended, "ALT_CORE_B_AX_04_C")], locale, catalog);
         Assert.Equal(expected, Assert.Single(errors).Message);
+    }
+
+    [Fact]
+    public void Translates_unique_allowlist_errors_with_reference_and_avoids_duplication_without_name()
+    {
+        var catalog = TestCards.LoadedCatalog();
+        var errors = Messages.Translate(
+        [
+            new ValidationError(ValidationCodes.UniqueNotInAllowlist, "ALT_CORE_B_AX_04_U_1", new() { ["format"] = "Frontier" }),
+            new ValidationError(ValidationCodes.UniqueNotInAllowlist, "ALT_CORE_B_AX_04_U_2", new() { ["format"] = "Frontier" }),
+        ], "fr-FR", catalog);
+
+        Assert.Equal("La carte unique « Card AX 4 (fr) » (ALT_CORE_B_AX_04_U_1) ne fait pas partie de la liste autorisée du format Frontier.", errors[0].Message);
+        Assert.Equal("La carte unique « Card AX 4 (fr) » (ALT_CORE_B_AX_04_U_2) ne fait pas partie de la liste autorisée du format Frontier.", errors[1].Message);
+        Assert.NotEqual(errors[0].Message, errors[1].Message);
+
+        var en = Messages.Translate([new ValidationError(ValidationCodes.UniqueNotInAllowlist, "ALT_CORE_B_AX_04_U_1", new() { ["format"] = "Frontier" })], "en", catalog);
+        Assert.Equal("Unique card \"Card AX 4\" (ALT_CORE_B_AX_04_U_1) is not part of the Frontier format allowlist.", Assert.Single(en).Message);
+
+        // When card name falls back to the reference itself, do not repeat "(ALT_...)".
+        var noName = Messages.Translate(new ValidationError(ValidationCodes.UniqueNotInAllowlist, "ALT_CORE_B_AX_04_U_1", new() { ["format"] = "Frontier" }), "en");
+        Assert.Equal("Unique card \"ALT_CORE_B_AX_04_U_1\" is not part of the Frontier format allowlist.", noName.Message);
+
+        foreach (var lang in Messages.Languages)
+            Assert.DoesNotContain("{", Messages.Translate(new ValidationError(ValidationCodes.UniqueNotInAllowlist, "ALT_CORE_B_AX_04_U_1", new() { ["format"] = "Frontier" }), lang, _ => "Card AX 4").Message);
     }
 }
