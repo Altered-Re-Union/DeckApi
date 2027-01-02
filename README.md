@@ -33,8 +33,9 @@ These behave like the old API:
 Deck permissions are Keycloak client scopes. They are read from the access token's `scope` claim, the same convention as AlteredOwnership's `read-collection` / `write-collection`.
 - `read-decks` is required to list your own decks and to read a private deck.
 - `write-deck` is required to create, update or delete a deck.
+- `board-game-arena-specific`, which only BGA's tokens have, is enough to create (`POST`) or update (`PATCH`) a **sealed** deck, not to `PUT` or `DELETE` one. altered-draft forwards BGA's token to save a random deck for a player who reaches a BGA sealed tournament without one.
 - Public reads (public decks, public listing, heroes, formats) stay anonymous.
-- The names are configurable with `Auth:ReadDecksScope` and `Auth:WriteDecksScope`.
+- The names are configurable with `Auth:ReadDecksScope`, `Auth:WriteDecksScope` and `Auth:BgaScope`.
 - `Auth:RequireDeckScopes=false` disables the check, for example while clients are being given the scopes.
 
 altered-bga-api can read any deck by id with `X-Api-Key: <ApiKeys:Bga>`, like the old public `GET /api/bga/decks/{id}`.
@@ -232,6 +233,7 @@ with the latest version loaded.
 | `GameApi:PageSize` | 200 | |
 | `Auth:RequireDeckScopes` | true | require the `read-decks` / `write-deck` scopes |
 | `Auth:ReadDecksScope` / `Auth:WriteDecksScope` | `read-decks` / `write-deck` | scope names |
+| `Auth:BgaScope` | `board-game-arena-specific` | BGA's scope, enough to create or update sealed decks |
 | `Cors:AllowOriginRegex` | empty (any) | same semantics as `CORS_ALLOW_ORIGIN` |
 | `Auth:DevSigningKey` | — | non-production only: HS256 tokens with `iss: dev` |
 
